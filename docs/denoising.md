@@ -45,8 +45,7 @@ glass, it left 8-17% less colourful noise than OptiX and denoised in 10.5 ms of 
 64 ms with its copies. Ray reconstruction replaced it as the default the same day, the user finding
 that the skin and the wallpaper keep their texture where OIDN smooths them, and the two were then
 removed: the app runs on NVIDIA RTX cards only, which all run RR. The noise on 1TEST is fireflies of
-caustics (0.37% of the pixels, 55% of the raw error), which no network removed: docs/improvements.md
-in the app, *Checked and rejected*.
+caustics (0.37% of the pixels, 55% of the raw error), which no network removed.
 
 ## DLSS startup
 
@@ -110,7 +109,7 @@ the enum for the authoritative list and formats):
 
 - **Hair's guides** describe the fibre (`processPixel`, the `hairOn` block): the base colour as the albedo (black on a melanin hair),
   the R lobe's Fresnel as the specular, the longitudinal roughness. Its lock colour or a grey as the albedo keeps less
-  strand detail, with or without the specular (measured 2026-11-13, the app's docs/improvements.md).
+  strand detail, with or without the specular (measured 2026-11-13).
 - **DLSS-SR** uses only color + depth + motion — the material guides above are RR-only.
 - **The still's guides** (DLSS-RR's still): `eDenoiserAlbedo` and `eDenoiserNormal` (world-space
   normal), written when `ePtDenoiserGuides` is set, plus those `ePtRrStillGuides` adds

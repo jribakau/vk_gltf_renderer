@@ -498,8 +498,7 @@ Some things about the transport are worth knowing before touching it:
   base's colour with its own dielectric specular over it (`bsdfCoatBaseSpecular`: its weight times its
   Fresnel's mean), and the factor darkens all the base sends up, its specular and a metal's included.
   Over a diffuse base the formula is the physics (within 1.5%). Over a base with its own reflection it
-  isn't: under a coat the base sees the bent view, and the closure gives it the unbent one (the app's
-  `docs/improvements.md`).
+  isn't: under a coat the base sees the bent view, and the closure gives it the unbent one.
 - A lobe is **picked** apart from what it weighs (`bsdfLobePick`): by its weight times the light its
   own value gives back, so a dark base under a specular or a coat stops taking nearly every sample;
   each pick is at least a tenth of its weight. A sample carries weight over pick (`bsdfPickShare`),
@@ -611,7 +610,7 @@ Some things about the transport are worth knowing before touching it:
   is never brighter than the share of the pixel. DLSS's frames, which have no mean to go by, the
   accumulation's first samples and the Time view trace every ray; at 0 every ray is traced and no
   number is drawn for it, as before the setting. Measured, it saves a few percent of a still's frame on a close-up of dark hair
-  and about one elsewhere: the app's `docs/improvements.md` has the numbers.
+  and about one elsewhere.
 - **The Time view** (Display › Time, view.set's display `time`, `--pixelTime 1` on a command line)
   times each pixel's thread by the device's clock (`VK_KHR_shader_clock`, `shaderDeviceClock`, an
   optional extension) in a variant of its own, `USE_PIXEL_TIME` (`VariantKey::pixelTime`, never
@@ -1309,7 +1308,7 @@ Either marks the run as validated in `/stats`, so the app's watchdog waits throu
 
 ## The retained scene and `SceneGpuView`
 
-The renderer draws a retained scene (daz-viewer docs/retained-scene-plan.md), which a stream host
+The renderer draws a retained scene, which a stream host
 feeds (below) or which `--scenefile` imports a file into. Both renderers read it through
 `SceneGpuView` (src/scene_gpu_view.hpp, `Resources::gpuView()`); with no scene loaded yet that is an
 `EmptySceneGpuView`.
@@ -1342,7 +1341,7 @@ options and written by the feed (`syncMaterials`); a model's is its file's mater
 laid over, set on its import's record. Each frame `syncRetainedScene` moves the clip on and the
 residency syncs what changed.
 
-A subdivided figure mesh, or a widened strand mesh (daz-viewer `docs/gpu-figures-plan.md`), is fed with
+A subdivided figure mesh, or a widened strand mesh, is fed with
 its morphed cage and its `rs::RefineTables`,
 and the residency makes its positions and normals on the GPU (`refineOnGpu`: the stencil levels in
 `stencil.comp.slang`, the welded normals in `vertex_normals.comp.slang`, the UV seam splits as a

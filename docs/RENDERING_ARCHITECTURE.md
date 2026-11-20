@@ -383,7 +383,7 @@ pinhole's eye, as the aerial perspective).
   with both. Not ratio tracking, which would multiply everything seen through the haze by its noise.
   The patches do not move.
 - **Not in it:** the haze's multiple scattering, light bounced off surfaces into it, and its shade on
-  what it lights (docs/falcor-ideas.md: the air as its own medium). DLSS-RR has no guide for light in
+  what it lights. DLSS-RR has no guide for light in
   the air.
 
 ---
@@ -1342,7 +1342,7 @@ driver's cache (<cacheDir>/driver) is keyed by the SPIR-V, not by the exe.
   the moving frame and of a still's sample alike. The other way, the light-pick record
   (`PathTracerState::lightPick`) not carried at all would save 4%, the ray read back from the hit
   object after the reorder saves nothing, and the guides (written once, at the first hits) under 3%.
-  None of those was built (the app's `docs/improvements.md`, *Checked and rejected*); the rule they
+  None of those was built; the rule they
   leave is for new state: a value a path rewrites at every bounce costs about 0.6% of the frame, a
   value written once next to nothing.
 - **Measured:**
