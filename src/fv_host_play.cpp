@@ -42,6 +42,11 @@
 // in first person from its seat or with the chase camera behind it (V), and one nobody drives settles
 // onto its wheels and sleeps.
 //
+// play.start's `figure` walks a DAZ figure from behind instead (fv_play.hpp's Character): the keys walk it
+// and Shift runs it, its gaits (pose/gait.hpp) mixed by its speed and posed on its bones each frame, its
+// prop moved where it goes. On stopping it stands as it was posed before, where it was walked to: a step of
+// the history.
+//
 
 #include "fv_host_impl.hpp"
 
@@ -73,6 +78,7 @@ constexpr double kGearSeconds   = 1.4;
 constexpr double kGearDownUnder = 6.0;   // metres over the ground: the gear comes down under this
 constexpr double kStepLongest   = 1.0 / 60.0;
 constexpr double kLensWalk = 18.0, kLensFly = 20.0;  // focal lengths, mm: a game's wide view
+constexpr double kLensFigure = 24.0;                 // and behind a figure walked
 constexpr double kSpawnAhead = 16.0;                 // metres ahead of the camera a ship is put down
 constexpr double kCarAhead   = 8.0;                  // and a car
 constexpr double kStopSpeed  = 2.0;                  // m/s: slower than this a car can be got out of
@@ -222,7 +228,25 @@ struct FvHost::Impl::PlayState
     eEnter,
     eFly,
     eExit,
-    eDrive
+    eDrive,
+    eFigure,
+  };
+  static const char* modeName(Mode m)
+  {
+    static const char* const names[] = {"walk", "enter", "fly", "exit", "drive", "figure"};
+    return names[int(m)];
+  }
+  // The DAZ figure walked from behind (play.start's `figure`)
+  struct Walked
+  {
+    std::string                         id;
+    std::optional<fv::pose::GaitRig>    gait;
+    const fv::pose::PoseRig*            rig = nullptr;  // whose bones the gait poses: another, and it is gone
+    game::Character                     character;
+    game::CharacterGait                 paces;
+    std::vector<fv::pose::ChannelValue> before;   // the channels the gaits pose, as they were
+    std::array<std::array<double, 3>, fv::pose::kGaitJoints> eulers{};  // the last pose's Euler, the next kept near it
+    bool                                resume = false;  // its animation was playing
   };
   // A ship or a car among the props: its markers and moving parts, from its file
   struct Rig
@@ -290,6 +314,7 @@ struct FvHost::Impl::PlayState
   int                torches = 0, brings = 0, eyes = 0, carBrings = 0;  // presses of L, B, X and N not yet taken
   bool               eye = true;  // the view's exposure adapts as the walker's eye does (X; play.start's `eye`)
   game::Torch        torch;
+  Walked             walked;
   rs::EntityId       torchEntity;
   rs::LightId        torchLight;
   bool               torchShown = false;
@@ -309,6 +334,12 @@ struct FvHost::Impl::PlayState
   static game::World                    playWorld(Impl& s, const std::vector<PlacedSet>& sets, bool slopes = false);
   static game::Ship                     shipOf(const Impl& s, const Prop& p, const Rig& rig);
   static void                           putRig(Impl& s, Prop& p, const Rig& rig, const glm::dvec3& com, const glm::dquat& orientation);
+  static void                           placeProp(Impl& s, Prop& p, const glm::dvec3& origin, const glm::dquat& orientation, double size);
+  // the figure walked: its prop and its pose, from where the controller has it; none when it is gone
+  static std::shared_ptr<Prop>          walkedProp(Impl& s, PlayState& P);
+  static void                           takeFigure(Impl& s, PlayState& P, Prop& p, const game::World& world);
+  static void                           poseFigure(Impl& s, PlayState& P, Prop& p);
+  static void                           letFigureGo(Impl& s, PlayState& P);
   static game::ShipShape                shapeIn(const Rig& rig, double size);
   static game::CarShape                 carShapeIn(const Rig& rig, double size);
   static void                           placeCar(const Impl& s, const Prop& p, Rig& rig);
@@ -817,11 +848,16 @@ game::Ship FvHost::Impl::PlayState::shipOf(const Impl& s, const Prop& p, const R
 // Its prop where the controller has its centre (`com`) and turn: no step of the history (play.stop makes one)
 void FvHost::Impl::PlayState::putRig(Impl& s, Prop& p, const Rig& rig, const glm::dvec3& com, const glm::dquat& orientation)
 {
-  const double     size   = scaleOf(glm::dmat4(s.worldOf(p)));
-  const glm::dmat3 turn   = glm::mat3_cast(orientation);
-  const glm::dvec3 origin = com - turn * (rig.com * size);
-  const glm::dmat4 world  = glm::translate(glm::dmat4(1.0), origin) * glm::dmat4(turn) * glm::scale(glm::dmat4(1.0), glm::dvec3(size));
-  const glm::dmat4 local  = glm::inverse(glm::dmat4(s.parentWorld(p))) * world;
+  const double size = scaleOf(glm::dmat4(s.worldOf(p)));
+  placeProp(s, p, com - glm::mat3_cast(orientation) * (rig.com * size), orientation, size);
+}
+
+// Its prop's origin where `origin` is, turned `orientation` and `size` times its file's size: no step of
+// the history (play.stop makes one)
+void FvHost::Impl::PlayState::placeProp(Impl& s, Prop& p, const glm::dvec3& origin, const glm::dquat& orientation, double size)
+{
+  const glm::dmat4 world = glm::translate(glm::dmat4(1.0), origin) * glm::mat4_cast(orientation) * glm::scale(glm::dmat4(1.0), glm::dvec3(size));
+  const glm::dmat4 local = glm::inverse(glm::dmat4(s.parentWorld(p))) * world;
   glm::dvec3       scale, t, skew;
   glm::dquat       r;
   glm::dvec4       perspective;
@@ -831,6 +867,89 @@ void FvHost::Impl::PlayState::putRig(Impl& s, Prop& p, const Rig& rig, const glm
   p.euler.reset();
   s.applyTransform(p);
   s.movedProps.insert(p.id);
+}
+
+std::shared_ptr<Prop> FvHost::Impl::PlayState::walkedProp(Impl& s, PlayState& P)
+{
+  if(P.walked.id.empty())
+    return nullptr;
+  const auto p = s.findProp(P.walked.id);
+  // its skeleton the one the gaits were made for (not one loaded again since)
+  if(!p || !p->figure || !p->figure->fig->pose || p->figure->fig->pose.get() != P.walked.rig)
+    return nullptr;
+  return p;
+}
+
+void FvHost::Impl::PlayState::takeFigure(Impl& s, PlayState& P, Prop& p, const game::World& world)
+{
+  Loaded&                  f   = *p.figure;
+  const fv::pose::PoseRig& rig = *f.fig->pose;
+  Walked&                  W   = P.walked;
+  W                            = Walked{};
+  W.id                         = p.id;
+  W.gait                       = fv::pose::GaitRig::of(rig);
+  W.rig                        = &rig;
+  // its paces in the world's metres, as big as its prop is scaled
+  const glm::dmat4 placed = glm::dmat4(s.worldOf(p));
+  const double     metres = scaleOf(placed) * kCentimetre;
+  using fv::pose::Gait;
+  W.paces = {.walk       = W.gait->speed(Gait::eWalk) * metres,
+             .run        = W.gait->speed(Gait::eRun) * metres,
+             .walkStride = W.gait->stride(Gait::eWalk) * metres,
+             .runStride  = W.gait->stride(Gait::eRun) * metres,
+             .idleCycle  = fv::pose::gaitCycle(Gait::eIdle),
+             .hipHeight  = W.gait->hipHeight() * metres};
+  // the channels the gaits pose, as they are, to stand it so again
+  for(const fv::pose::ChannelValue& v : W.gait->values(fv::pose::GaitPose{}))
+    if(const fv::pose::PoseBone* pb = rig.get(v.bone))
+      W.before.push_back({v.bone, v.kind, v.axis, pb->posed(v.kind, fv::pose::axisIndex(v.axis))});
+  // its animation waits while it is walked
+  AnimationControl& ctrl = s.renderer->editAnimationControl();
+  if(ctrl.play && s.figureClipOf(s.currentClip) == &f)
+  {
+    W.resume  = true;
+    ctrl.play = false;
+  }
+  // where its prop stands, facing as it does (a DAZ figure faces its +z)
+  W.character    = game::characterAt(glm::dvec3(placed[3]), glm::dvec3(placed * glm::dvec4(0.0, 0.0, 1.0, 0.0)), world);
+  s.walkedFigure = p.id;
+}
+
+void FvHost::Impl::PlayState::poseFigure(Impl& s, PlayState& P, Prop& p)
+{
+  Walked&                   W = P.walked;
+  const fv::pose::GaitRig&  g = *W.gait;
+  const game::Character&    c = W.character;
+  const game::GaitShares    shares = game::gaitShares(c, W.paces);
+  using fv::pose::Gait;
+  // standing at ease, striding as it gets to a walk's pace, running as it goes past it: a walk's and a
+  // run's cycles keep step, so they mix at one phase
+  const fv::pose::GaitPose stride = fv::pose::mixGaitPoses(g.pose(Gait::eWalk, c.stride), g.pose(Gait::eRun, c.stride), shares.run);
+  const fv::pose::GaitPose pose   = g.grounded(fv::pose::mixGaitPoses(g.pose(Gait::eIdle, c.idle), stride, shares.stride));
+  p.figure->fig->pose->setMany(g.values(pose, &W.eulers));
+  const glm::dvec3 up = upAt(s, c.body.feet);
+  placeProp(s, p, c.body.feet, game::characterTurn(c, up), scaleOf(glm::dmat4(s.worldOf(p))));
+}
+
+void FvHost::Impl::PlayState::letFigureGo(Impl& s, PlayState& P)
+{
+  if(const auto p = walkedProp(s, P))
+  {
+    // as it was posed, where it was walked to
+    Loaded& f = *p->figure;
+    f.fig->pose->setMany(P.walked.before);
+    if(f.animation)
+      std::fill(f.animation->applied.begin(), f.animation->applied.end(), std::numeric_limits<double>::quiet_NaN());
+    if(P.walked.resume && s.figureClipOf(s.currentClip) == &f)
+    {
+      s.renderer->editAnimationControl().play = true;
+      f.animation->dirty                      = true;
+    }
+    s.protocol->events().snapshot("pose/" + f.id, poseSnapshot(f));
+  }
+  P.walked.gait.reset();
+  P.walked.rig = nullptr;
+  s.walkedFigure.clear();
 }
 
 // Its shape in the world's metres, about its centre
@@ -979,6 +1098,16 @@ Json FvHost::Impl::playStart(const Json& args)
   if(!play)
     play = std::make_shared<PlayState>();
   PlayState& P = *play;
+  // the DAZ figure to walk from behind: one with legs to walk on
+  std::shared_ptr<Prop> figure;
+  if(const auto it = args.find("figure"); it != args.end() && it->is_string())
+  {
+    figure = findProp(it->get<std::string>());
+    if(!figure || !figure->figure || !figure->figure->fig->pose)
+      throw std::runtime_error("only a DAZ figure can be walked");
+    if(!fv::pose::GaitRig::of(*figure->figure->fig->pose))
+      throw std::runtime_error(figure->name + " has no hip, thighs, shins and feet to walk on");
+  }
   if(!viewCamera.empty())
     viewUse({{"camera", nullptr}});  // play moves the free view
   if(!P.active)
@@ -1004,6 +1133,19 @@ Json FvHost::Impl::playStart(const Json& args)
     const glm::dvec3 ahead = glm::length(center - eye) > 1e-9 ? glm::normalize(center - eye) : glm::dvec3(0.0, 0.0, -1.0);
     P.walker               = game::walkerAt({eye, ahead, up}, world, 2000.0);
     P.view                 = game::walkerView(P.walker, world);
+    if(figure)
+    {
+      const auto around = PlayState::playSets(*this, figure->id, glm::dvec3(worldOf(*figure)[3]));
+      PlayState::takeFigure(*this, P, *figure, PlayState::playWorld(*this, around));
+      P.mode = PlayState::Mode::eFigure;
+      P.view = game::characterView(P.walked.character, world, 0.0, P.walked.paces, P.chase.zoom);
+      if(view)
+      {
+        FvView::Lens lens = view->lens();
+        lens.focalLength  = kLensFigure;
+        view->setLens(lens);
+      }
+    }
   }
   PlayState::findRigs(*this, P);
   // the ship B puts down when the scene has none, and the cars N does in turn
@@ -1020,6 +1162,8 @@ Json FvHost::Impl::playStart(const Json& args)
 void FvHost::Impl::playMoveTo(const glm::dvec3& eye, const glm::dvec3& ahead, const glm::dvec3& up)
 {
   PlayState& P = *play;
+  if(P.mode == PlayState::Mode::eFigure)
+    throw std::runtime_error("stop walking the figure first: Go to moves one walking about in first person");
   if(P.mode != PlayState::Mode::eWalk)
     throw std::runtime_error("get out first: Go to moves the one walking");
   const auto sets  = PlayState::playSets(*this, "", eye);
@@ -1035,6 +1179,8 @@ Json FvHost::Impl::playStop()
   PlayState& P = *play;
   P.active     = false;
   PlayState::dropTorch(*this, P);
+  const std::string walked = P.walked.id;
+  PlayState::letFigureGo(*this, P);
   renderer->setPlayEye(false);
   // the ships and cars stay where they were left, a step of the history each, and their parts as their
   // files have them
@@ -1063,7 +1209,7 @@ Json FvHost::Impl::playStop()
                            {{"t", {now.translation.x, now.translation.y, now.translation.z}},
                             {"r", {now.rotation.x, now.rotation.y, now.rotation.z, now.rotation.w}},
                             {"s", {now.scale.x, now.scale.y, now.scale.z}}}},
-                          {"label", (car ? "Drive " : "Fly ") + p->name}});
+                          {"label", (id == walked ? "Walk " : car ? "Drive " : "Fly ") + p->name}});
       }
       catch(const std::exception& e)
       {
@@ -1071,6 +1217,8 @@ Json FvHost::Impl::playStop()
       }
     }
   P.startedAt.clear();
+  P.walked = {};
+  P.mode   = PlayState::Mode::eWalk;
   if(view)
     view->setLens(P.lens);
   if(auto manip = renderer->getCameraManipulator())
@@ -1131,9 +1279,29 @@ void FvHost::Impl::applyPlay()
   const auto            isCar = [&] { return rig && rig->kind == PlayState::Rig::Kind::eCar; };
   // what is met near whoever is in charge: on foot, in the ship or at the wheel
   const bool            aboard = rig && P.mode != PlayState::Mode::eWalk && P.mode != PlayState::Mode::eExit;
-  const auto            sets   = PlayState::playSets(*this, "", !aboard ? P.walker.feet : isCar() ? rig->drive.com : P.ship.com);
+  // the figure walked from behind, which meets everything but itself and what it carries
+  const std::shared_ptr<Prop> walked = P.mode == PlayState::Mode::eFigure ? PlayState::walkedProp(*this, P) : nullptr;
+  const auto                  sets   = PlayState::playSets(*this, walked ? walked->id : "",
+                                                           walked  ? P.walked.character.body.feet :
+                                                           !aboard ? P.walker.feet :
+                                                           isCar() ? rig->drive.com :
+                                                                     P.ship.com);
   const game::World     world  = PlayState::playWorld(*this, sets);
-  if(P.mode != PlayState::Mode::eWalk && !rig)
+  if(P.mode == PlayState::Mode::eFigure && !walked)
+  {
+    // the figure went (an undo, a delete, a scene opened): on foot where the camera is
+    PlayState::letFigureGo(*this, P);
+    P.walked = {};
+    P.walker = game::walkerAt(P.view, world, 2000.0);
+    P.mode   = PlayState::Mode::eWalk;
+    if(view)
+    {
+      FvView::Lens wide = view->lens();
+      wide.focalLength  = kLensWalk;
+      view->setLens(wide);
+    }
+  }
+  else if(P.mode != PlayState::Mode::eWalk && P.mode != PlayState::Mode::eFigure && !rig)
   {
     // the ship or the car went (an undo, a delete): on foot where the camera is
     P.walker = game::walkerAt(P.view, world, 2000.0);
@@ -1198,6 +1366,16 @@ void FvHost::Impl::applyPlay()
           rig->settling = false;
         }
       }
+      break;
+    }
+    case PlayState::Mode::eFigure: {
+      // the figure walked, posed in its gaits and put where it went; the camera behind it
+      game::Character& c = P.walked.character;
+      c.body.keys        = P.keys;
+      c.body.look += look;
+      substeps(dt, [&](double h) { game::stepCharacter(c, world, h, P.walked.paces); });
+      PlayState::poseFigure(*this, P, *walked);
+      P.view = game::characterView(c, world, dt, P.walked.paces, P.chase.zoom);
       break;
     }
     case PlayState::Mode::eEnter: {
@@ -1385,22 +1563,25 @@ void FvHost::Impl::applyPlay()
   const glm::dvec2 clip = manip->getClipPlanes();
   if(clip.x > 0.03)
     manip->setClipPlanes({0.02, clip.y});
-  const double ahead = P.mode == PlayState::Mode::eWalk ? 10.0 : 30.0;
+  const double ahead = P.mode == PlayState::Mode::eWalk || P.mode == PlayState::Mode::eFigure ? 10.0 : 30.0;
   manip->setLookat(P.view.eye, P.view.eye + P.view.forward * ahead, P.view.up, true);
   if(now < P.noticeUntil)
     prompt = P.notice;
 
   const bool  fly     = P.mode == PlayState::Mode::eFly;
   const bool  driving = P.mode == PlayState::Mode::eDrive && isCar();
-  const char* modes[] = {"walk", "enter", "fly", "exit", "drive"};
-  const Json  vehicle = !rig || P.mode == PlayState::Mode::eWalk ? Json() : Json(isCar() ? "car" : "ship");
-  double      speed   = 0.0;
+  const bool  strolling = P.mode == PlayState::Mode::eFigure && walked;
+  const Json  vehicle   = !rig || P.mode == PlayState::Mode::eWalk || P.mode == PlayState::Mode::eFigure ? Json() : Json(isCar() ? "car" : "ship");
+  double      speed     = 0.0;
   if(fly)
     speed = glm::length(P.ship.velocity);
   else if(driving)
     speed = std::abs(game::carSpeed(rig->drive));
+  else if(strolling)
+    speed = P.walked.character.speed;
   Json state = {{"active", true},
-                {"mode", modes[int(P.mode)]},
+                {"mode", PlayState::modeName(P.mode)},
+                {"figure", strolling ? Json(walked->name) : Json()},
                 {"prompt", prompt},
                 {"ship", P.shipId.empty() ? Json() : Json(P.shipId)},
                 {"vehicle", vehicle},
@@ -1429,7 +1610,7 @@ void FvHost::Impl::publishPlay(bool force)
   if(playing() && !force)
     return;
   Json state = playing() ? Json{{"active", true},
-                                {"mode", "walk"},
+                                {"mode", PlayState::modeName(play->mode)},
                                 {"prompt", ""},
                                 {"ships", PlayState::countOf(*play, PlayState::Rig::Kind::eShip)},
                                 {"cars", PlayState::countOf(*play, PlayState::Rig::Kind::eCar)},

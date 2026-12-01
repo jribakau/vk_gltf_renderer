@@ -327,6 +327,48 @@ void FvHost::Impl::holdAnimation(Prop& prop, fv::pose::PoseClip clip, const std:
   noteRecovery();
 }
 
+Json FvHost::Impl::holdGait(Prop& prop, fv::pose::Gait gait, Json resume)
+{
+  if(!prop.figure || !prop.figure->fig->pose)
+    throw std::runtime_error("a gait is for a DAZ figure: select one first");
+  const std::optional<fv::pose::GaitRig> rig = fv::pose::GaitRig::of(*prop.figure->fig->pose);
+  if(!rig)
+    throw std::runtime_error(prop.name + " has no hip, thighs, shins and feet to walk on");
+  // a key a frame at 30 frames a second, as DAZ Studio keys an animation
+  constexpr double kGaitFps = 30.0;
+  const std::string id(fv::pose::gaitId(gait));
+  holdAnimation(prop, rig->clip(gait, kGaitFps), "fv:gait/" + id, resume.is_object() ? resume.value("playing", false) : true, {{"gait", id}});
+  FigureAnimation& a = *prop.figure->animation;
+  a.name             = std::string(fv::pose::gaitLabel(gait));
+  if(resume.is_object())
+    resumeAnimation(a, resume);
+  else
+  {
+    // a loop: it plays round until paused
+    renderer->editAnimationControl().loop = true;
+    publishAnimation(true);
+  }
+  return {{"ok", true}, {"clip", a.number}, {"duration", a.clip.duration}};
+}
+
+void FvHost::Impl::resumeAnimation(FigureAnimation& a, const Json& resume)
+{
+  // as the scene file has it: where it was, and the pose it found where that isn't the one the figure
+  // came back in
+  a.time            = std::clamp(resume.value("time", a.time), 0.f, a.clip.duration);
+  a.dirty           = true;
+  const Json before = resume.value("before", Json::object());
+  const Json bones = before.value("bones", Json::object()), dials = before.value("dials", Json::object());
+  for(size_t i = 0; i < a.clip.channels.size(); i++)
+  {
+    const fv::pose::PresetTarget& t    = a.clip.channels[i].target;
+    const Json&                   from = t.kind == fv::pose::PresetTarget::Kind::eBone ? bones : dials;
+    if(const auto it = from.find(animationKey(t)); it != from.end() && it->is_number())
+      a.before[i] = it->get<double>();
+  }
+  publishAnimation(true);
+}
+
 std::string FvHost::Impl::animationKey(const fv::pose::PresetTarget& t)
 {
   return t.kind == fv::pose::PresetTarget::Kind::eBone ? t.bone + "/" + fv::pose::kindName(t.channel) + "/" + t.axis : t.name;
@@ -848,7 +890,21 @@ Json FvHost::Impl::sceneRestore(const Json& args)
     }
     // the animation on it, read again once the pose is back (it keeps the pose it finds) and put
     // back where it was
-    if(const Json anim = args.value("animation", Json()); anim.is_object() && fig.pose)
+    if(const Json anim = args.value("animation", Json()); anim.is_object() && fig.pose && anim.contains("gait"))
+    {
+      // a gait is made again from the figure's skeleton
+      const auto gait = fv::pose::gaitOf(anim.value("gait", std::string()));
+      if(const auto prop = findProp(target->id); gait && prop)
+        try
+        {
+          holdGait(*prop, *gait, anim);
+        }
+        catch(const std::exception& e)
+        {
+          problems.push_back(problemOf(e));
+        }
+    }
+    else if(anim.is_object() && fig.pose)
     {
       HostSettings s;
       {

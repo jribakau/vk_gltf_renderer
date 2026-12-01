@@ -23,7 +23,7 @@
 // Play mode's controllers, as pure functions of their state, the keys held and a world they ask about
 // (fv_host_play.cpp gives them the scene's): someone on foot who walks, runs and jumps, collides with
 // what stands and climbs steps (collide and slide: rays against the props, the ground under the feet),
-// with a torch in hand; a small ship that flies on a throttle with flight assist (its velocity eased
+// with a torch in hand; a DAZ figure walked from behind, its stride's cycle kept with how far it goes; a small ship that flies on a throttle with flight assist (its velocity eased
 // toward what the keys ask, its turn toward what the mouse asks, levelled into a bank), stops short of
 // what its nose, tail or wingtips would meet and rests on its landing pads; a car on four suspension
 // rays (fv_play_car.cpp); and the cameras that follow them, behind or from the seat. A tree's trunk is
@@ -131,6 +131,63 @@ Pose walkerView(const Walker& w, const World& world, const WalkerTuning& t = {})
 // Someone standing where a camera is, looking where it looks: dropped onto the ground under it when
 // there is one within `reach`
 Walker walkerAt(const Pose& camera, const World& world, double reach, const WalkerTuning& t = {});
+
+// ---- a figure walked from behind -------------------------------------------------------------------
+//
+// A DAZ figure walked by the keys with the camera behind it, as a game's third person: the mouse turns the
+// camera about it, W A S D ask a way about where the camera looks, and the figure turns toward that way and
+// walks there (Shift runs), getting to its pace in a step and a half and stopping in one, slower as it
+// turns. It meets what the walker does. How far it goes moves its stride's cycle on, so its feet don't
+// slide; the host poses its gaits from the cycle and the speed (pose/gait.hpp).
+
+// The figure's gaits as the controller needs them, in metres
+struct CharacterGait
+{
+  double walk = 1.3, run = 3.2;                // m/s at its walk's and its run's own paces
+  double walkStride = 1.37, runStride = 2.3;   // metres a cycle of each carries it
+  double idleCycle  = 8.0;                     // seconds its idle's loop takes
+  double hipHeight  = 0.9;                     // metres its hip joints stand over the floor
+};
+
+struct CharacterTuning
+{
+  double speedUp = 0.5, slowDown = 0.35;  // seconds from standing to a walk's pace, and back
+  double turnRate    = 7.0;               // rad/s toward the way asked
+  double turningPace = 0.15;              // the least share of its pace it keeps turning about
+  double shortestStride = 0.35;           // the least share of a stride's length a slow figure takes
+  double back    = 3.4;                   // the camera's distance from what it looks at, in hip heights
+  double aimOver = 1.45;                  // what it looks at over the feet (the chest), in hip heights
+  double follow  = 0.15;                  // seconds what it looks at follows the figure behind
+  double startPitch = -0.17;              // radians the camera looks down at first
+  double lowest = -1.2, highest = 0.6;    // and at most down and up
+};
+
+struct Character
+{
+  Walker     body;                        // its feet and what it meets; its facing and pitch are the camera's
+  glm::dvec3 heading{0.0, 0.0, 1.0};      // level, where the figure faces
+  double     speed  = 0.0;                // m/s along it
+  double     stride = 0.0, idle = 0.0;    // 0 to 1 through its stride's cycle and its idle's loop
+  glm::dvec3 aim{0.0};                    // what the camera looks at, following
+  bool       aimed = false;
+};
+
+// How much of each gait it is in: striding (against standing at ease) as it gets to a walk's pace, and of
+// the stride, running as it goes from a walk's to a run's
+struct GaitShares
+{
+  double stride = 0.0, run = 0.0;
+};
+GaitShares gaitShares(const Character& c, const CharacterGait& g);
+// The walker it moves as: its eye a figure's and its body a little narrower than the first person's
+WalkerTuning characterBody(const CharacterGait& g);
+// A figure standing at `feet` (on the ground just under them), facing `heading`, the camera behind it
+Character characterAt(const glm::dvec3& feet, const glm::dvec3& heading, const World& world, const CharacterTuning& t = {});
+void      stepCharacter(Character& c, const World& world, double dt, const CharacterGait& g, const CharacterTuning& t = {});
+// The camera behind it, `zoom` times its distance (the wheel's), kept in front of what stands between
+Pose characterView(Character& c, const World& world, double dt, const CharacterGait& g, double zoom, const CharacterTuning& t = {});
+// How the figure stands turned: its +z along its heading, its +y up (a DAZ figure faces +z)
+glm::dquat characterTurn(const Character& c, const glm::dvec3& up);
 
 // A torch held in the right hand: beside and under the eye, shining at what the view looks at, so its
 // pool is where the view's middle is; its aim a moment behind the view's, so it sways after a turn

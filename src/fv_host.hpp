@@ -119,17 +119,20 @@
 //                                                (the selection's state.moves)
 //   scene.clear     {}                           every prop goes
 //   scene.order     {order: [prop]}              the props in this order (the ones it leaves out after them), one composition
-//   play.start      {ship?: path, cars?: [path], eye?: bool}  play mode (fv_host_play.cpp): on foot where the view is,
+//   play.start      {ship?: path, cars?: [path], eye?: bool, figure?: prop}  play mode (fv_host_play.cpp): on foot where the view is,
 //                                                the keys and the mouse from /input's `play` events; B (kShipHere) puts
 //                                                the scene's nearest ship (a model with an fv_seat node) down ahead, or
 //                                                with none loads `ship` there; N (kCarHere) the nearest car (fv_seat and
 //                                                wheel_fl/fr/rl/rr pivots), or with none the next of `cars`; L (kTorch)
 //                                                the torch in hand on or off; the view's exposure the walker's eye's
 //                                                (HostRenderer::setPlayEye) unless `eye` is false, X (kEye) turning it
-//                                                on or off
+//                                                on or off. `figure`: that DAZ figure walked from behind instead (its
+//                                                gaits mixed by its speed, the camera behind it); refused for one with no
+//                                                legs to walk on
 //   play.stop       {}                           the view free again; each ship flown or car driven or moved stays where
-//                                                it was left, one step of the history ("Fly <name>", "Drive <name>"). The
-//                                                "play" topic: {active, mode (walk|enter|fly|drive|exit), prompt, ship (the
+//                                                it was left, one step of the history ("Fly <name>", "Drive <name>"); a
+//                                                figure walked stands as it was posed where it was walked to ("Walk <name>"). The
+//                                                "play" topic: {active, mode (walk|enter|fly|drive|exit|figure), figure (its name), prompt, ship (the
 //                                                ship's or car's prop), vehicle (ship|car|null), ships, cars, view
 //                                                (chase|cockpit), range (m/s at full throttle here), speed (m/s), height,
 //                                                throttle (a share of the range), boost, gear (D|R|null), handbrake, torch, eye}
@@ -284,6 +287,9 @@
 //                                                prop is in the scene, never reused. Stop puts a figure back
 //                                                in the pose its animation found
 //   anim.remove     {clip}                       a figure's animation taken off it, its pose put back
+//   anim.gait       {prop?, gait}                one of a DAZ figure's gaits (idle|walk|run, figure/pose/gait.hpp) made from
+//                                                its skeleton and held as its animation, looping from its start -> {clip,
+//                                                duration}; a scene file keeps it as {gait}. Refused for a figure with no legs
 //   export.glb      {prop, path} or {scene: true, path}   a GLB of a figure -> {job}; of a model, or of the
 //                                                whole scene, written at once -> {ok}
 //   lighting.set    a merge patch of the Light tab (fv_lighting.hpp) -> the whole state

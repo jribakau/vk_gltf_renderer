@@ -98,6 +98,7 @@ set(TEST_SOURCES
     figure/test_ragdoll.cpp
     figure/test_flesh.cpp
     figure/test_retarget.cpp
+    figure/test_gait.cpp
     figure/test_vam.cpp
     figure/test_export.cpp
     figure/test_dforce.cpp

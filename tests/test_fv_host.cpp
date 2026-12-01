@@ -45,6 +45,8 @@
 #include "fv_host.hpp"
 #include "fv_journal.hpp"
 #include "fv_play.hpp"
+
+#include <figure/pose/gait.hpp>
 #include "fv_protocol.hpp"
 #include "fv_world.hpp"
 #include "gizmo_pivot.hpp"
@@ -6600,6 +6602,123 @@ TEST(FvHost, PlayDrivesACarAndGetsOutBesideIt)
   EXPECT_LT(glm::distance(wheel()->local.translation, glm::vec3(0.78f, 0.4f, 1.35f)), 1e-5F) << "as the file has it";
   EXPECT_GT(std::abs(glm::dot(wheel()->local.rotation, glm::quat(1.f, 0.f, 0.f, 0.f))), 0.99999F);
   fs::remove_all(dir);
+}
+
+// A figure's gaits (anim.gait, pose/gait.hpp) on the Walk Figure, a Genesis 9 skeleton: held as its
+// animation and looping, kept by a scene file as the gait it is and made again on opening it; a figure
+// without legs has none
+TEST(FvHost, AGaitPlaysAsTheFiguresAnimationAndComesBackWithTheScene)
+{
+  HostRig rig;
+  ASSERT_TRUE(rig.cmd("load", {{"rel", "People/Test/Walk Figure.duf"}}).value("ok", false));
+  ASSERT_TRUE(rig.settle());
+  const std::string id = figureId(rig.topic("scene"));
+  ASSERT_FALSE(id.empty()) << rig.topic("scene").dump();
+  const Json answer = rig.cmd("anim.gait", {{"prop", id}, {"gait", "walk"}});
+  ASSERT_TRUE(answer.value("ok", false)) << answer.dump();
+  Json anim = rig.topic("animation");
+  ASSERT_TRUE(anim.value("current", Json()).is_number()) << anim.dump();
+  const Json clip = anim.at("clips").at(std::to_string(anim["current"].get<int>()));
+  EXPECT_EQ(clip.value("kind", ""), "figure");
+  EXPECT_EQ(clip.value("name", ""), "Walk");
+  EXPECT_NEAR(clip.value("duration", 0.0), fv::pose::gaitCycle(fv::pose::Gait::eWalk), 1e-6);
+  EXPECT_TRUE(anim.value("playing", false));
+  EXPECT_TRUE(anim.value("loop", false));
+  // it plays: the thighs swing
+  const auto thighX = [&](HostRig& r, const std::string& prop) {
+    return r.topic("pose/" + prop).at("bones").at("l_thigh").at("axes").at("rotation/x").value("value", 0.0);
+  };
+  std::set<long> seen;
+  for(int i = 0; i < 40; i++)
+  {
+    rig.host->onUpdate();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    seen.insert(std::lround(thighX(rig, id)));
+  }
+  EXPECT_GT(seen.size(), 3u) << "the thigh swings";
+
+  // a scene file keeps it as the gait, and opening it makes it again
+  const Json state = rig.cmd("scene.state", {{"prop", id}}).at("result");
+  EXPECT_EQ(state.at("animation").value("gait", ""), "walk") << state.at("animation").dump();
+  Reopened back(state, "People/Test/Walk Figure.duf");
+  EXPECT_TRUE(back.problems.empty()) << back.problems.dump();
+  const Json again = back.rig.topic("animation");
+  ASSERT_TRUE(again.value("current", Json()).is_number()) << again.dump();
+  EXPECT_EQ(again.at("clips").at(std::to_string(again["current"].get<int>())).value("name", ""), "Walk");
+
+  // the box figure has no legs
+  HostRig box;
+  ASSERT_TRUE(box.cmd("load", {{"rel", "People/Test/Box Figure.duf"}}).value("ok", false));
+  ASSERT_TRUE(box.settle());
+  const Json none = box.cmd("anim.gait", {{"prop", figureId(box.topic("scene"))}, {"gait", "run"}});
+  EXPECT_FALSE(none.value("ok", true));
+  EXPECT_NE(none.dump().find("to walk on"), std::string::npos) << none.dump();
+  EXPECT_FALSE(box.cmd("play.start", {{"figure", figureId(box.topic("scene"))}}).value("ok", true));
+}
+
+// Play mode walking a DAZ figure from behind (play.start's `figure`): the keys walk it ahead and run it, its
+// gaits posed on its bones as it goes and the camera behind it; stopped, it stands as it was posed where it
+// was walked to, a step of the history
+TEST(FvHost, PlayWalksAFigureFromBehind)
+{
+  HostRig rig;
+  ASSERT_TRUE(rig.cmd("load", {{"rel", "People/Test/Walk Figure.duf"}}).value("ok", false));
+  ASSERT_TRUE(rig.settle());
+  const std::string id = figureId(rig.topic("scene"));
+  ASSERT_FALSE(id.empty());
+  const auto frames = [&](int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while(std::chrono::steady_clock::now() < until)
+    {
+      rig.host->onUpdate();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+  const auto hold = [&](uint32_t keys, int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while(std::chrono::steady_clock::now() < until)
+    {
+      rig.input({{{"t", "play"}, {"k", keys}, {"dx", 0}, {"dy", 0}, {"wheel", 0}}});
+      frames(20);
+    }
+  };
+  const auto at = [&] {
+    const Json t = rig.topic("scene")["props"][id]["transform"]["t"];
+    return glm::dvec3(t[0].get<double>(), t[1].get<double>(), t[2].get<double>());
+  };
+  const auto thighX = [&] { return rig.topic("pose/" + id).at("bones").at("l_thigh").at("axes").at("rotation/x").value("value", 0.0); };
+  const auto play   = [&] { return rig.topic("play"); };
+  rig.renderer.getCameraManipulator()->setLookat({0.0, 1.65, 6.0}, {0.0, 1.0, 0.0}, {0.0, 1.0, 0.0}, true);
+  frames(30);
+  const glm::dvec3 start = at();
+  ASSERT_TRUE(rig.cmd("play.start", {{"figure", id}}).value("ok", false));
+  EXPECT_EQ(play().value("mode", ""), "figure") << play().dump();
+
+  // ahead (a DAZ figure faces +z), the camera behind it looking at it
+  hold(fv::play::kForward, 1500);
+  EXPECT_EQ(play().value("figure", ""), "Walk Figure") << play().dump();
+  EXPECT_GT(play().value("speed", 0.0), 1.0) << play().dump();
+  const glm::dvec3 walked = at();
+  EXPECT_GT(walked.z - start.z, 1.0);
+  EXPECT_NEAR(walked.x, start.x, 0.05);
+  EXPECT_NEAR(walked.y, 0.0, 0.01) << "on the floor";
+  glm::dvec3 eye, center, up;
+  rig.renderer.getCameraManipulator()->getLookat(eye, center, up);
+  EXPECT_LT(eye.z, walked.z - 1.0) << "behind it";
+  // Shift runs
+  hold(fv::play::kForward | fv::play::kFast, 1200);
+  EXPECT_GT(play().value("speed", 0.0), 2.5) << play().dump();
+  hold(0, 1300);  // a run stops in under a second
+  EXPECT_LT(play().value("speed", 1.0), 0.05) << play().dump();
+  const glm::dvec3 left = at();
+
+  ASSERT_TRUE(rig.cmd("play.stop").value("ok", false));
+  EXPECT_EQ(rig.topic("history").at("undo")[0].get<std::string>(), "Walk Walk Figure") << rig.topic("history").dump();
+  EXPECT_LT(glm::distance(at(), left), 1e-4) << "where it was walked to";
+  EXPECT_NEAR(thighX(), 0.0, 1e-9) << "as it was posed";
+  ASSERT_TRUE(rig.cmd("history.undo").value("ok", false));
+  ASSERT_TRUE(rig.settle());
+  EXPECT_LT(glm::distance(at(), start), 1e-4) << "an undo puts it back";
 }
 
 // Play mode on a meadow (fv_host_play.cpp): someone walking at a tree stops at its bark, its crown

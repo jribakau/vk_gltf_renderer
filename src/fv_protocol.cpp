@@ -193,7 +193,11 @@ namespace {
 // ignores both.
 // 92: dynamic hair's cling to the body (dforce.hair's `cling`, 0 to 1), the topic's and scene.state's too.
 // An older renderer ignores it.
-constexpr int kProtocolVersion = 92;
+// 93: a figure's gaits: anim.gait {prop?, gait: idle|walk|run}, made from its skeleton (figure/pose/gait.hpp)
+// and held as its animation, which a scene file keeps as {gait} and makes again. play.start's `figure`
+// walks that DAZ figure from behind; the play topic's mode is then "figure" and its `figure` the figure's
+// name. An older renderer refuses anim.gait and ignores `figure` (play starts on foot).
+constexpr int kProtocolVersion = 93;
 // An idle event stream sends a comment this often, which keeps it open and finds dead clients.
 constexpr auto kHeartbeat = 15s;
 }  // namespace

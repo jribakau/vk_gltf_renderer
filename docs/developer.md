@@ -172,11 +172,14 @@ src/
 │                               #   planet.map (fv_host_world.cpp) sends it with what stands on the planet
 ├── fv_play.cpp/hpp             # Play mode's controllers, Vulkan-free: someone on foot (collide and slide,
 │                               #   steps, gravity) with a torch in hand aimed at what the view looks at (its
-│                               #   eye is the exposure's, exposure_adapt kEye), a ship on a throttle with flight
+│                               #   eye is the exposure's, exposure_adapt kEye), a DAZ figure walked from behind
+│                               #   (Character: it turns toward the way the keys ask about the camera, its stride's
+│                               #   cycle moved on by how far it goes), a ship on a throttle with flight
 │                               #   assist that lands on its pads, a car (fv_play_car.cpp), and the chase and seat
 │                               #   cameras for any of them; a tree's trunk found from its mesh (trunkOf);
 │                               #   fv_host_play.cpp drives them from the app's keys, finds ships and cars by their
-│                               #   glTF markers (fv_seat, a car's wheel_* pivots) and moves their parts, and
+│                               #   glTF markers (fv_seat, a car's wheel_* pivots) and moves their parts, poses the
+│                               #   walked figure's gaits (figure/pose/gait.hpp, mixed by its speed), and
 │                               #   gives them the props, places, bridges and backdrop trees and stones to meet
 ├── fv_play_car.cpp             # The car: a raycast vehicle, a rigid body on four suspension rays, its tyres'
 │                               #   friction solved as impulses (slip-angle grip, a friction circle, a locked

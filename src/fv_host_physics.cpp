@@ -331,9 +331,9 @@ void FvHost::Impl::pokeContacts()
     contactSeen.clear();
     return;
   }
-  // a clip moves the props it poses every frame, and no pass runs while it plays: the first look after
-  // it stops sees what moved
-  if(renderer->editAnimationControl().play)
+  // a clip (or play mode's walk) moves the props it poses every frame, and no pass runs while it does:
+  // the first look after it stops sees what moved
+  if(posesMove())
     return;
   rs::RetainedScene& scene = renderer->hostScene();
   std::unordered_map<std::string, ContactSeen> now;
@@ -672,8 +672,8 @@ void FvHost::Impl::stepPhysics()
           f.physics->setGround(std::nullopt);
       }
     }
-    // a clip playing on it keeps it awake and is swept across the frame
-    f.physics->setClip(renderer->editAnimationControl().play && figureClipOf(currentClip) == &f);
+    // a clip playing on it (or play mode walking it) keeps it awake and is swept across the frame
+    f.physics->setClip((renderer->editAnimationControl().play && figureClipOf(currentClip) == &f) || f.id == walkedFigure);
     fv::Mat4 placed;
     if(renderer->feedsHostScene() && f.feed)
       if(const rs::EntityId root = f.feed->entityOf(f.fig->loaded.root); renderer->hostScene().entity(root))

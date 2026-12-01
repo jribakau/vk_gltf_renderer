@@ -105,8 +105,10 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
   commands registered in `src/fv_host.cpp`. The protocol is listed in `src/fv_host.hpp` and
   `src/fv_view.hpp`; the app's `native/README.md` describes how it drives the renderer (its plans and backlog,
   removed on 2026-11-20, are in its git history; see its `CLAUDE.md`). Play mode (`src/fv_play*`, `src/fv_host_play.cpp`)
-  walks the scene in first person with a torch, flies a ship and drives cars in it (a raycast vehicle,
-  `src/fv_play_car.cpp`), from the app's keys, meeting the props and the backdrop's trees and stones.
+  walks the scene in first person with a torch, walks a DAZ figure from behind in its gaits
+  (`figure/pose/gait.*`: idle, walk and light run made from the figure's skeleton, which also play as its
+  animation), flies a ship and drives cars in it (a raycast vehicle, `src/fv_play_car.cpp`), from the app's
+  keys, meeting the props and the backdrop's trees and stones.
 - `src/dlss*`, `src/rr_still_denoiser*` — DLSS Ray Reconstruction, the one denoiser: the moving view's,
   and the still's over the accumulated image (OptiX and OIDN were removed 2026-11-09; the app is
   NVIDIA RTX only). `src/denoiser_handoff*` blends from the moving image to the denoised still

@@ -82,6 +82,7 @@
 #include <figure/dson/presets.hpp>
 #include <figure/figure.hpp>
 #include <figure/morph/morph_set.hpp>
+#include <figure/pose/gait.hpp>
 #include <figure/wardrobe/fit/generation.hpp>
 #include <figure/gltf/export_glb.hpp>
 #include <figure/gltf/gltf_build.hpp>
@@ -1327,6 +1328,13 @@ struct FvHost::Impl
   // `resume`, a scene file's "animation" block, puts it back as it was saved instead: at its time,
   // playing or not, with the pose it found, and no notice.
   Json loadAnimation(std::vector<std::filesystem::path> roots, std::string rel, std::string target, Json source, Json resume = nullptr);
+  // anim.gait {prop?, gait}: one of the figure's gaits (pose/gait.hpp: "idle", "walk", "run") made from its
+  // skeleton and held as its animation, looping from its start; a scene file keeps it as {gait} and makes
+  // it again. `resume` as loadAnimation's. Throws for a figure without legs to walk on.
+  Json holdGait(Prop& prop, fv::pose::Gait gait, Json resume = nullptr);
+  // A scene file's "animation" block onto the animation just held: its time, whether it plays, the pose
+  // it found
+  void resumeAnimation(FigureAnimation& a, const Json& resume);
   // load {as: "vam", path, prop?, person?, clip?, scene?}: a VaM scene (.json, or a .var package's)
   // read on a worker, one Person's Timeline clip played on the figure named or selected, in Physics
   // mode (fv_host_vam.cpp)
@@ -1438,6 +1446,11 @@ struct FvHost::Impl
   struct PlayState;
   std::shared_ptr<PlayState> play;  // made by the first play.start
   bool playing() const;
+  // The DAZ figure play mode walks from behind (play.start's `figure`), empty for none: its poses move
+  // every frame, as a playing clip's do
+  std::string walkedFigure;
+  // Whether figures' poses move every frame: a clip plays, or play mode walks one
+  bool posesMove() const { return renderer->editAnimationControl().play || !walkedFigure.empty(); }
   Json playStart(const Json& args);
   Json playStop();
   // While playing: the walker stood where a camera at `eye` looking along `ahead` would drop to

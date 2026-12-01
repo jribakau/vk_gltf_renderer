@@ -57,37 +57,33 @@ Walker walkerAt(const Pose& camera, const World& world, double reach, const Walk
   return w;
 }
 
-void stepWalker(Walker& w, const World& world, double dt, const WalkerTuning& t)
-{
-  if(dt <= 0.0)
-    return;
-  const glm::dvec3 up = world.up(w.feet);
+namespace {
 
-  // the look: the view follows the mouse a few milliseconds behind, so uneven batches of its moves
-  // turn it evenly
+// The look: the view follows the mouse a few milliseconds behind, so uneven batches of its moves turn it
+// evenly; its pitch kept between `lowest` and `highest`
+void turnLook(Walker& w, const glm::dvec3& up, double dt, const WalkerTuning& t, double lowest, double highest)
+{
   glm::dvec2 take = w.look * share(dt, t.lookSmoothing);
   if(glm::length(w.look - take) < 0.05)
     take = w.look;
   w.look -= take;
   w.facing = levelUnit(glm::angleAxis(-take.x * t.turnPerPixel, up) * w.facing, up);
-  w.pitch  = std::clamp(w.pitch - take.y * t.turnPerPixel, -t.maxPitch, t.maxPitch);
+  w.pitch  = std::clamp(w.pitch - take.y * t.turnPerPixel, lowest, highest);
+}
 
-  // the speed asked on the level, which its own eases toward: at once on the ground, slowly in the air
+// The way the keys ask about where the walker looks, unit; none when they ask none
+glm::dvec3 keysWay(const Walker& w, const glm::dvec3& up)
+{
   const glm::dvec3 right = glm::normalize(glm::cross(w.facing, up));
-  glm::dvec3 wish = w.facing * (key(w.keys, kForward) - key(w.keys, kBack)) + right * (key(w.keys, kRight) - key(w.keys, kLeft));
-  if(glm::length(wish) > 1e-9)
-    wish = glm::normalize(wish) * ((w.keys & kFast) ? t.run : t.walk);
-  double     rising  = glm::dot(w.velocity, up);
-  glm::dvec3 onLevel = w.velocity - up * rising;
-  onLevel += (wish - onLevel) * share(dt, w.grounded ? t.grip : t.airGrip);
-  if(w.jumps > 0 && w.grounded)
-  {
-    rising     = t.jump;
-    w.grounded = false;
-  }
-  w.jumps = 0;
-  rising  = w.grounded ? 0.0 : rising - t.gravity * dt;
+  const glm::dvec3 wish  = w.facing * (key(w.keys, kForward) - key(w.keys, kBack)) + right * (key(w.keys, kRight) - key(w.keys, kLeft));
+  return glm::length(wish) > 1e-9 ? glm::normalize(wish) : glm::dvec3(0.0);
+}
 
+// The move of a step: `onLevel` (m/s) slid along what it meets, then `rising` (m/s along up), and the ground
+// under the feet
+void moveWalker(Walker& w, const World& world, const glm::dvec3& up, glm::dvec3 onLevel, double rising, double dt, const WalkerTuning& t)
+{
+  const glm::dvec3 right = glm::normalize(glm::cross(w.facing, up));
   // the move on the level, slid along what it meets (collide and slide): rays from the knee to the top
   // of the head in its direction. What is lower than the knee is stepped up onto below.
   glm::dvec3 move = onLevel * dt;
@@ -173,6 +169,124 @@ void stepWalker(Walker& w, const World& world, double dt, const WalkerTuning& t)
     w.feet     = w.lastGround;
     w.velocity = glm::dvec3(0.0);
   }
+}
+
+}  // namespace
+
+void stepWalker(Walker& w, const World& world, double dt, const WalkerTuning& t)
+{
+  if(dt <= 0.0)
+    return;
+  const glm::dvec3 up = world.up(w.feet);
+  turnLook(w, up, dt, t, -t.maxPitch, t.maxPitch);
+
+  // the speed asked on the level, which its own eases toward: at once on the ground, slowly in the air
+  const glm::dvec3 wish    = keysWay(w, up) * ((w.keys & kFast) ? t.run : t.walk);
+  double           rising  = glm::dot(w.velocity, up);
+  glm::dvec3       onLevel = w.velocity - up * rising;
+  onLevel += (wish - onLevel) * share(dt, w.grounded ? t.grip : t.airGrip);
+  if(w.jumps > 0 && w.grounded)
+  {
+    rising     = t.jump;
+    w.grounded = false;
+  }
+  w.jumps = 0;
+  rising  = w.grounded ? 0.0 : rising - t.gravity * dt;
+  moveWalker(w, world, up, onLevel, rising, dt, t);
+}
+
+// ---- a figure walked from behind -----------------------------------------------------------------------
+
+WalkerTuning characterBody(const CharacterGait& g)
+{
+  WalkerTuning t;
+  t.eyeHeight = g.hipHeight * 1.8;
+  t.radius    = 0.25;
+  return t;
+}
+
+GaitShares gaitShares(const Character& c, const CharacterGait& g)
+{
+  const double walk = std::max(g.walk, 1e-3);
+  return {.stride = std::clamp(c.speed / walk, 0.0, 1.0), .run = std::clamp((c.speed - walk) / std::max(g.run - walk, 1e-3), 0.0, 1.0)};
+}
+
+Character characterAt(const glm::dvec3& feet, const glm::dvec3& heading, const World& world, const CharacterTuning& t)
+{
+  Character        c;
+  const glm::dvec3 up = world.up(feet);
+  c.body.feet         = feet;
+  // onto the ground just under its feet, or what it stands in up to a step over them
+  if(const auto g = world.ground(feet + up * 0.5, up, 0.5 + 2.0))
+  {
+    c.body.feet     = g->at;
+    c.body.grounded = true;
+  }
+  c.body.lastGround = c.body.feet;
+  c.heading         = levelUnit(heading, up);
+  c.body.facing     = c.heading;
+  c.body.pitch      = t.startPitch;
+  return c;
+}
+
+void stepCharacter(Character& c, const World& world, double dt, const CharacterGait& g, const CharacterTuning& t)
+{
+  if(dt <= 0.0)
+    return;
+  Walker&            w    = c.body;
+  const WalkerTuning body = characterBody(g);
+  const glm::dvec3   up   = world.up(w.feet);
+  turnLook(w, up, dt, body, t.lowest, t.highest);
+  c.heading = levelUnit(c.heading, up);
+
+  // turned toward the way the keys ask, at most its turn rate, going slower the further it has to turn
+  double pace = 0.0;
+  if(const glm::dvec3 wish = keysWay(w, up); glm::length(wish) > 0.5)
+  {
+    const double off  = std::atan2(glm::dot(glm::cross(c.heading, wish), up), glm::dot(c.heading, wish));
+    const double turn = std::clamp(off, -t.turnRate * dt, t.turnRate * dt);
+    c.heading         = levelUnit(glm::angleAxis(turn, up) * c.heading, up);
+    pace              = ((w.keys & kFast) ? g.run : g.walk) * std::max(0.5 + 0.5 * std::cos(off - turn), t.turningPace);
+  }
+  // sped up or slowed toward that pace, as a walk's is reached in `speedUp` and left in `slowDown`
+  c.speed = toward(c.speed, pace, g.walk / (pace > c.speed ? t.speedUp : t.slowDown), dt);
+
+  // along where it faces, meeting what the walker does; what stops it slows it
+  const double     rising = w.grounded ? 0.0 : glm::dot(w.velocity, up) - body.gravity * dt;
+  const glm::dvec3 from   = w.feet;
+  w.jumps                 = 0;
+  moveWalker(w, world, up, c.heading * c.speed, rising, dt, body);
+  const double went = glm::length(level(w.feet - from, up));
+  c.speed           = std::min(c.speed, went / dt);
+
+  // its stride on by as far as it went, a cycle a stride, shortened as it slows (its feet keep their
+  // cadence and don't slide); its idle on by the time
+  const GaitShares shares = gaitShares(c, g);
+  const double     length = (g.walkStride + (g.runStride - g.walkStride) * shares.run) * std::max(shares.stride, t.shortestStride);
+  if(length > 1e-6)
+    c.stride = std::fmod(c.stride + went / length, 1.0);
+  if(g.idleCycle > 1e-6)
+    c.idle = std::fmod(c.idle + dt / g.idleCycle, 1.0);
+}
+
+Pose characterView(Character& c, const World& world, double dt, const CharacterGait& g, double zoom, const CharacterTuning& t)
+{
+  const Walker&    w   = c.body;
+  const glm::dvec3 up  = world.up(w.feet);
+  const glm::dvec3 aim = w.feet + up * (g.hipHeight * t.aimOver + w.eyeLag);
+  c.aim                = c.aimed ? c.aim + (aim - c.aim) * share(dt, t.follow) : aim;
+  c.aimed              = true;
+  const glm::dvec3 facing  = levelUnit(w.facing, up);
+  const glm::dvec3 right   = glm::normalize(glm::cross(facing, up));
+  const glm::dvec3 forward = facing * std::cos(w.pitch) + up * std::sin(w.pitch);
+  const Pose       view{c.aim - forward * (g.hipHeight * t.back * zoom), forward, glm::normalize(glm::cross(right, forward))};
+  return clearView(view, c.aim, world);
+}
+
+glm::dquat characterTurn(const Character& c, const glm::dvec3& up)
+{
+  const glm::dvec3 ahead = levelUnit(c.heading, up);
+  return glm::normalize(glm::quat_cast(glm::dmat3(glm::normalize(glm::cross(up, ahead)), up, ahead)));
 }
 
 Pose walkerView(const Walker& w, const World& world, const WalkerTuning& t)

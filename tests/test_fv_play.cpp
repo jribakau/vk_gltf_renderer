@@ -250,6 +250,106 @@ TEST(PlayWalker, KeepsClearOfALowRockBesideItsWay)
   EXPECT_LT(w.feet.z, -7.0);  // and past it
 }
 
+// A figure walked from behind, at a Genesis figure's paces (pose/gait.hpp's)
+void stroll(Character& c, const World& world, double seconds, const CharacterGait& g = {}, double dt = 1.0 / 60.0)
+{
+  for(double t = 0.0; t < seconds; t += dt)
+    stepCharacter(c, world, dt, g);
+}
+
+TEST(PlayCharacter, StandsWhereTheFigureStoodTheCameraBehindIt)
+{
+  const World   world = flatWorld();
+  CharacterGait g;
+  Character     c = characterAt({1.0, 0.3, 2.0}, {0.0, 0.0, 1.0}, world);
+  EXPECT_TRUE(c.body.grounded);
+  EXPECT_NEAR(c.body.feet.y, 0.0, 1e-9);
+  EXPECT_NEAR(c.heading.z, 1.0, 1e-9);
+  const Pose view = characterView(c, world, 1.0 / 60.0, g, 1.0);
+  // behind it and over it, looking at its chest
+  EXPECT_LT(view.eye.z, c.body.feet.z - 2.0);
+  EXPECT_GT(view.eye.y, g.hipHeight * CharacterTuning{}.aimOver);
+  EXPECT_GT(view.forward.z, 0.9);
+  EXPECT_NEAR(glm::dot(view.forward, view.up), 0.0, 1e-9);
+  // standing at ease: no stride, its idle going on
+  stroll(c, world, 1.0, g);
+  EXPECT_EQ(c.speed, 0.0);
+  EXPECT_EQ(gaitShares(c, g).stride, 0.0);
+  EXPECT_EQ(c.stride, 0.0);
+  EXPECT_NEAR(c.idle, 1.0 / g.idleCycle, 0.01);
+}
+
+TEST(PlayCharacter, GetsToAWalksAndARunsPaceAndStops)
+{
+  const World   world = flatWorld();
+  CharacterGait g;
+  Character     c = characterAt({}, {0.0, 0.0, 1.0}, world);
+  c.body.keys     = kForward;
+  stroll(c, world, 0.3, g);
+  EXPECT_GT(c.speed, 0.0);
+  EXPECT_LT(c.speed, g.walk);  // setting off
+  stroll(c, world, 1.0, g);
+  EXPECT_NEAR(c.speed, g.walk, 1e-9);
+  EXPECT_EQ(gaitShares(c, g).stride, 1.0);
+  EXPECT_EQ(gaitShares(c, g).run, 0.0);
+  c.body.keys = kForward | kFast;
+  stroll(c, world, 2.0, g);
+  EXPECT_NEAR(c.speed, g.run, 1e-9);
+  EXPECT_EQ(gaitShares(c, g).run, 1.0);
+  EXPECT_GT(c.body.feet.z, 5.0);
+  // let go: it stops in under a second, where it is
+  c.body.keys = 0;
+  stroll(c, world, 1.0, g);
+  EXPECT_EQ(c.speed, 0.0);
+  const double stopped = c.body.feet.z;
+  stroll(c, world, 0.5, g);
+  EXPECT_EQ(c.body.feet.z, stopped);
+}
+
+TEST(PlayCharacter, ItsStrideKeepsPaceWithItsFeet)
+{
+  // at a walk's pace a cycle of its stride for each stride's length it goes, so its feet don't slide
+  const World   world = flatWorld();
+  CharacterGait g;
+  Character     c = characterAt({}, {0.0, 0.0, 1.0}, world);
+  c.body.keys     = kForward;
+  stroll(c, world, 2.0, g);
+  ASSERT_NEAR(c.speed, g.walk, 1e-9);
+  const double from = c.body.feet.z, phase = c.stride;
+  stroll(c, world, 0.5, g);
+  const double cycles = std::fmod(c.stride - phase + 1.0, 1.0);
+  EXPECT_NEAR(cycles, (c.body.feet.z - from) / g.walkStride, 1e-3);
+}
+
+TEST(PlayCharacter, TurnsTowardTheWayAskedAboutTheCamera)
+{
+  const World world = flatWorld();
+  Character   c     = characterAt({}, {0.0, 0.0, 1.0}, world);
+  // D asks the camera's right: the figure turns that way (from +z, its right is -x), and goes there
+  c.body.keys = kRight;
+  stroll(c, world, 1.0);
+  EXPECT_NEAR(c.heading.x, -1.0, 1e-6);
+  EXPECT_LT(c.body.feet.x, -0.3);
+  // the camera stayed where it looked
+  EXPECT_NEAR(c.body.facing.z, 1.0, 1e-9);
+  // the mouse turns the camera, not the figure, until a key asks a way
+  c.body.keys = 0;
+  c.body.look = glm::dvec2(300.0, 0.0);
+  stroll(c, world, 0.5);
+  EXPECT_NEAR(c.heading.x, -1.0, 1e-6);
+  EXPECT_LT(c.body.facing.z, 0.9);
+}
+
+TEST(PlayCharacter, AWallStopsItAndItsStride)
+{
+  const World world = flatWorld({Box{{-5.0, 0.0, 3.0}, {5.0, 3.0, 4.0}}});
+  Character   c     = characterAt({}, {0.0, 0.0, 1.0}, world);
+  c.body.keys       = kForward;
+  stroll(c, world, 4.0);
+  EXPECT_LT(c.body.feet.z, 3.0 - characterBody({}).radius + 0.02);
+  EXPECT_LT(c.speed, 0.05);  // walking into it, it doesn't stride in place
+}
+
 TEST(PlayShip, TheThrottleOpensClosesAndBacks)
 {
   // 100 m over the floor: full throttle is the cruise there

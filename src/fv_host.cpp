@@ -214,6 +214,18 @@ FvHost::FvHost(HostRenderer* renderer, std::shared_ptr<FvProtocol> protocol, nvu
     cmds.add(std::string("anim.") + name, [impl, cmd = std::string(name)](const Json& args) {
       return impl->onApp([impl, cmd, args] { return impl->animationCommand(cmd, args); });
     });
+  // a gait made from the figure's skeleton as its animation (fv_host_scene.cpp holdGait)
+  cmds.add("anim.gait", [impl](const Json& args) {
+    return impl->onApp([impl, args] {
+      const auto gait = fv::pose::gaitOf(args.value("gait", std::string()));
+      if(!gait)
+        throw std::runtime_error("no such gait: idle, walk or run");
+      const auto prop = impl->figureProp(args);
+      if(!prop)
+        throw std::runtime_error("select a DAZ figure first");
+      return impl->holdGait(*prop, *gait);
+    });
+  });
   cmds.add("export.glb", [impl](const Json& args) { return impl->onApp([impl, args] { return impl->exportGlb(args); }); });
   cmds.add("scene.state", [impl](const Json& args) { return impl->onApp([impl, args] { return impl->sceneState(args); }); });
   cmds.add("scene.restore", [impl](const Json& args) { return impl->onApp([impl, args] { return impl->sceneRestore(args); }); });

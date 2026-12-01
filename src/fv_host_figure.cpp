@@ -137,20 +137,7 @@ Json FvHost::Impl::loadAnimation(std::vector<std::filesystem::path> roots, std::
           FigureAnimation& a = *prop->figure->animation;
           if(resume.is_object())
           {
-            // as the scene file has it: where it was, and the pose it found where that isn't the one
-            // the figure came back in
-            a.time            = std::clamp(resume.value("time", a.time), 0.f, a.clip.duration);
-            a.dirty           = true;
-            const Json before = resume.value("before", Json::object());
-            const Json bones = before.value("bones", Json::object()), dials = before.value("dials", Json::object());
-            for(size_t i = 0; i < a.clip.channels.size(); i++)
-            {
-              const fv::pose::PresetTarget& t    = a.clip.channels[i].target;
-              const Json&                   from = t.kind == fv::pose::PresetTarget::Kind::eBone ? bones : dials;
-              if(const auto it = from.find(animationKey(t)); it != from.end() && it->is_number())
-                a.before[i] = it->get<double>();
-            }
-            publishAnimation(true);
+            resumeAnimation(a, resume);
             job(jobId, {{"label", label}, {"state", "done"}});
             return;
           }
@@ -485,7 +472,7 @@ void FvHost::Impl::buildBody(Prop& p)
   {
     const int body = f->fig->loaded.morphs.meshes[f->fig->loaded.morphs.mainMeshes[0]].mesh;
     f->dforce      = std::make_unique<fv::physics::Cloth>(f->fig->loaded.scene, *f->fig->morphs, body, f->fig->loaded.root);
-    f->dforce->playing = [this] { return renderer->editAnimationControl().play; };
+    f->dforce->playing = [this] { return posesMove(); };
 #ifdef FV_PHYSICS_GPU
     // the GPU solver, for a settle and for mode "gpu": on a queue of its own it settles and steps on the
     // pool, else on the application thread
@@ -566,10 +553,10 @@ void FvHost::Impl::buildBody(Prop& p)
     {
       f->contact            = std::make_unique<fv::physics::Contact>(f->fig->loaded.scene, *f->fig->morphs, body, f->fig->loaded.root);
       f->contact->colliders = [this, raw = f.get()] { return contactColliders(*raw); };
-      f->contact->driven    = [this, raw = f.get()] { return renderer->editAnimationControl().play || movesNear(*raw); };
+      f->contact->driven    = [this, raw = f.get()] { return posesMove() || movesNear(*raw); };
       // rain on the skin, off until asked; while a clip plays its drops ride the skin
       f->rain         = std::make_unique<fv::physics::Rain>(f->fig->loaded.scene, *f->fig->morphs, body, f->fig->loaded.root);
-      f->rain->driven = [this] { return renderer->editAnimationControl().play; };
+      f->rain->driven = [this] { return posesMove(); };
       // and a ragdoll, for Physics mode, and the chest's soft bones, in either
       if(f->fig->pose)
       {
