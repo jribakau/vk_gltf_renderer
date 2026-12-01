@@ -3042,8 +3042,8 @@ TEST(DforceStrands, volumeStandsTheRootsOffAColliderAtTheStrandsLength)
     const fv::Vec3 p = pointOf(a, v);
     return std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - radius;
   };
-  // the hair rides a good way further out over the top of the head
-  EXPECT_GT(off(full, 12), off(flat, 12) + 2);
+  // the hair rides further out over the top of the head, near its roots (kLiftReach)
+  EXPECT_GT(off(full, 4), off(flat, 4) + 1.5);
   for(int v = 3; v < 41; v++)
     EXPECT_GT(off(full, v), offset - 0.4) << v;
   // no longer for it, and from the same root
@@ -3051,17 +3051,19 @@ TEST(DforceStrands, volumeStandsTheRootsOffAColliderAtTheStrandsLength)
   EXPECT_EQ(pointOf(full, 0).y, pointOf(s.posed, 0).y);
 }
 
-TEST(DforceStrands, volumeFadesToTheFilesOffsetAtTheTip)
+TEST(DforceStrands, volumeLiftsTheRootsAndTheRestLiesAtTheFilesOffset)
 {
-  // lying along a floor: lifted near the root, down to its offset at the tip
+  // lying along a floor: lifted near the root, and from a third of the way on down to its offset, as long
+  // hair over a shoulder (lifted all the way, it hung 2-3 cm off it: an invisible shell)
   const Grid floor = grid(80, 0);
   auto       s     = strandsAlongX({-20, 10, 0}, 1, 41, 1, 1.f);
   s.volume         = 1;
   const auto out   = physics::hair::settle(s, {physics::cloth::Surface::collider(floor.pos, floor.pos, floor.tris, physics::cloth::kBodyLayer, 0.2f, 0.4f)});
   const float tip  = float(pointOf(out, 40).y);
-  EXPECT_LT(tip, 2.f);
+  EXPECT_LT(tip, 1.5f);
   EXPECT_GT(tip, 0.7f);
-  EXPECT_GT(pointOf(out, 21).y, tip + 1);
+  EXPECT_GT(pointOf(out, 4).y, tip + 1);
+  EXPECT_NEAR(pointOf(out, 21).y, tip, 0.4);
 }
 
 TEST(DforceStrands, volumeHoldsAStrandTheWayItGrowsNearItsRoot)

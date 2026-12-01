@@ -22,6 +22,7 @@
 #include <vulkan/vulkan.h>
 
 #include "shaders/animation_io.h.slang"
+#include "shaders/hair_sim.h.slang"
 
 #include <nvvk/check_error.hpp>
 #include <nvvk/debug_util.hpp>
@@ -32,6 +33,7 @@
 #include "_autogen/stencil.comp.slang.h"
 #include "_autogen/vertex_normals.comp.slang.h"
 #include "_autogen/vertex_tangents.comp.slang.h"
+#include "_autogen/hair_sim.comp.slang.h"
 
 namespace nvvkgltf {
 
@@ -66,17 +68,18 @@ void DeformPipelines::create(VkDevice device)
            normalsLayout, normals);
   pipeline(sizeof(shaderio::TangentsPushConstant), vertex_tangents_comp_slang, vertex_tangents_comp_slang_sizeInBytes,
            tangentsLayout, tangents);
+  pipeline(sizeof(shaderio::HairPushConstant), hair_sim_comp_slang, hair_sim_comp_slang_sizeInBytes, hairLayout, hair);
 }
 
 void DeformPipelines::destroy(VkDevice device)
 {
-  for(VkPipeline* p : {&skin, &morph, &stencil, &normals, &tangents})
+  for(VkPipeline* p : {&skin, &morph, &stencil, &normals, &tangents, &hair})
   {
     if(*p)
       vkDestroyPipeline(device, *p, nullptr);
     *p = {};
   }
-  for(VkPipelineLayout* l : {&skinLayout, &morphLayout, &stencilLayout, &normalsLayout, &tangentsLayout})
+  for(VkPipelineLayout* l : {&skinLayout, &morphLayout, &stencilLayout, &normalsLayout, &tangentsLayout, &hairLayout})
   {
     if(*l)
       vkDestroyPipelineLayout(device, *l, nullptr);

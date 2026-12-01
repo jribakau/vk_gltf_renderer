@@ -13,15 +13,8 @@ namespace fv::physics::hair {
 
 namespace {
 
-// The files' shape stiffnesses are per their own solver's step, in no stated unit: a pull of this share
-// of them per step leaves hair hanging with its authored bends showing. The first span takes its
-// stiffness at this many times over, so that hair leaves the scalp the way it grows before gravity has it.
-constexpr float kShapeScale = 0.25f;
-constexpr float kRootShape  = 12.f;
 // Velocity kept per step: a settle wants rest, not the swing of real hair.
 constexpr float kKeepVelocity = 0.95f;
-// The share of a point's correction by the next one that its velocity takes (the paper's s_damp).
-constexpr float kFollowDamping = 0.9f;
 // A point moves no further per step, so it can't cross a collider between two looks.
 constexpr float kMaxMove = 1.5f;
 // At Volume 1, on top of a strand's offset: how much further off a collider its root stands, cm, and
@@ -81,6 +74,11 @@ Chain chainOf(const StrandSet& s, size_t strand, float spacing)
 
 }  // namespace
 
+float collisionLift(const StrandSet& s, size_t strand)
+{
+  return s.volume * (s.styled ? kStyleLift : kVolumeLift + kVolumeOffsets * s.offset[strand]);
+}
+
 std::vector<float> settle(const StrandSet& s, const std::vector<cloth::Surface>& colliders, const StrandOptions& options)
 {
   std::vector<float> out = s.posed;
@@ -95,7 +93,7 @@ std::vector<float> settle(const StrandSet& s, const std::vector<cloth::Surface>&
         chains[i] = chainOf(s, i, options.spacing);
   });
 
-  const auto liftOf = [&](size_t strand) { return s.volume * (s.styled ? kStyleLift : kVolumeLift + kVolumeOffsets * s.offset[strand]); };
+  const auto liftOf = [&](size_t strand) { return collisionLift(s, strand); };
 
   // The field needs only what the hair can reach: its roots, out to its longest strand.
   float offset = 0, longest = 0;
@@ -159,7 +157,7 @@ std::vector<float> settle(const StrandSet& s, const std::vector<cloth::Surface>&
       }
       particles::projectLeader(pred[i - 1], pred[i], dir, c.length[i - 1]);
       P3 normal;
-      if(collide && field.pushOut(pred[i], s.offset[strand] + lift * (1 - along * along), normal))
+      if(collide && field.pushOut(pred[i], collisionGap(s.offset[strand], lift, along), normal))
       {
         // loses motion along what it rests on, and stays its length from the point above
         const P3 move    = pred[i] - c.x[i];

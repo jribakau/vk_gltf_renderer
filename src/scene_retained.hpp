@@ -56,6 +56,7 @@
 #include <figure/subdiv/hd_edits.hpp>
 
 #include "scene_feature_detection.hpp"
+#include "scene_hair.hpp"
 #include "scene_retained_handles.hpp"
 
 namespace rs {
@@ -611,6 +612,8 @@ struct SceneChanges
   bool                 features    = false;  // features() is not what the last takeChanges() saw
   bool                 iesProfiles = false;  // a profile was added
   bool                 water       = false;  // a material's water was set (MaterialRecord::water)
+  // dynamic hair set, stepped or dropped (setHairSim), by the entity drawing the mesh
+  std::set<std::pair<EntityId, MeshId>> hairs;
   bool                 empty() const;
 };
 
@@ -780,6 +783,12 @@ public:
   // the bit, where jointMatrices differs by rounding at every step. Empty as jointMatrices is.
   std::vector<glm::mat4> jointPose(EntityId id);
 
+  // ---- dynamic hair (scene_hair.hpp): an entity's drawing of a strand mesh stepped on the GPU; none
+  // drops it, and the mesh is drawn as skinned again
+  void           setHairSim(EntityId entity, MeshId mesh, std::optional<HairSim> sim);
+  const HairSim* hairSim(EntityId entity, MeshId mesh) const;
+  const std::map<std::pair<EntityId, MeshId>, HairSim>& hairSims() const { return m_hairSims; }
+
   // ---- views, in document order: depth first from the roots, an entity before its children
   std::vector<EntityId>  entitiesInOrder() const;
   std::vector<DrawItem>  drawItems();
@@ -932,6 +941,7 @@ private:
   nvvkgltf::SceneFeatureSet m_featuresTaken;  // features() at the last takeChanges()
 
   SceneChanges m_changes;
+  std::map<std::pair<EntityId, MeshId>, HairSim> m_hairSims;
   uint64_t     m_structureRevision = 0;
   uint64_t     m_boundsRevision    = 0;
 };

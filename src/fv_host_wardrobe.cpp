@@ -627,6 +627,7 @@ uint64_t FvHost::Impl::startWear(std::shared_ptr<Loaded> target, std::vector<Wea
 
 void FvHost::Impl::offerItemDetail()
 {
+  keepHairDensity();
   rs::ItemDetail detail;
   detail.making = detailMaking;
   detailItems.clear();
@@ -648,7 +649,10 @@ void FvHost::Impl::offerItemDetail()
         if(!w.visible)
           continue;
         const fv::WearQuality now = fv::qualityOf(scene, w.meshes);
-        const DetailItem      item{p->figure, w.id, fv::oneStepDown(now), fv::oneStepUp(now, subdivision)};
+        DetailItem            item{p->figure, w.id, fv::oneStepDown(now), fv::oneStepUp(now, subdivision)};
+        // a strand hair dynamic hair moves goes no finer than its density while it is on
+        if(p->figure->dforce && p->figure->dforce->hairDynamic())
+          item.higher.strandKeep = std::max(now.strandKeep, std::min(item.higher.strandKeep, p->figure->hairDensity));
         const uint64_t        key = ++detailKeys;
         rs::ItemDetail::Down  down{.item = key, .name = w.label, .selected = p == selected, .pinned = w.keepFull};
         uint64_t              upBytes = 0;
@@ -677,6 +681,187 @@ void FvHost::Impl::offerItemDetail()
     }
   }
   renderer->setItemDetail(std::move(detail));
+}
+
+void FvHost::Impl::feedHairs(Loaded& f)
+{
+  if(!f.dforce || !f.feed || !renderer->feedsHostScene())
+    return;
+  rs::RetainedScene& scene  = renderer->hostScene();
+  const auto         nodeOf = fv::physics::nodeOfMesh(f.fig->loaded.scene);
+  std::set<int>      asked;
+  for(const fv::physics::Cloth::GpuHair& g : f.dforce->gpuHairs())
+  {
+    if(!g.tables || g.mesh < 0 || size_t(g.mesh) >= nodeOf.size() || nodeOf[size_t(g.mesh)] < 0)
+      continue;
+    const rs::EntityId entity = f.feed->entityOf(nodeOf[size_t(g.mesh)]);
+    const rs::MeshId   mesh   = f.feed->meshOf(g.mesh);
+    if(entity.isNone() || mesh.isNone())
+      continue;
+    asked.insert(g.mesh);
+    Loaded::FedHair& fed = f.fedHairs[g.mesh];
+    // fed again as a new mesh or entity (a remake): the old one's dropped
+    if((!fed.entity.isNone() && fed.entity != entity) || (!fed.mesh.isNone() && fed.mesh != mesh))
+    {
+      scene.setHairSim(fed.entity, fed.mesh, std::nullopt);
+      fed = {};
+    }
+    const bool newTables = fed.tablesFrom != g.tables, newField = fed.fieldFrom != g.field;
+    if(!newTables && !newField && fed.serial == g.serial && fed.entity == entity)
+      continue;
+    if(newTables)
+    {
+      auto t = std::make_shared<rs::HairTables>();
+      t->strands.reserve(g.tables->strands.size());
+      for(const fv::physics::hair::GpuTables::Strand& s : g.tables->strands)
+      {
+        shaderio::HairStrand o{};
+        o.span    = {s.first, s.count, s.collide, 0u};
+        o.leads   = {s.leads[0], s.leads[1], s.leads[2], 0};
+        o.weights = {s.weights[0], s.weights[1], s.weights[2], s.strength};
+        o.contact = {s.offset, s.lift, s.friction, s.shapeRoot};
+        o.shape   = {s.shapeTip, 0.f, 0.f, 0.f};
+        t->strands.push_back(o);
+      }
+      t->points.reserve(g.tables->points.size());
+      for(const fv::physics::hair::GpuTables::Point& pt : g.tables->points)
+        t->points.push_back({glm::uvec4(pt.vertex, pt.at, pt.strand, 0u), glm::vec4(pt.along, pt.length, 0.f, 0.f)});
+      t->cageMap.resize(g.tables->cageStrand.size());
+      for(size_t v = 0; v < t->cageMap.size(); v++)
+        t->cageMap[v] = {g.tables->cageStrand[v], g.tables->cageAt[v]};
+      t->cageAlong      = g.tables->cageAlong;
+      t->cageLead.resize(g.tables->cageLead.size());
+      t->cageShare.resize(g.tables->cageShare.size());
+      for(size_t v = 0; v < t->cageLead.size(); v++)
+      {
+        const auto& l = g.tables->cageLead[v];
+        const auto& u = g.tables->cageShare[v];
+        t->cageLead[v]  = {l[0], l[1], l[2], l[3]};
+        t->cageShare[v] = {u[0], u[1], u[2], u[3]};
+      }
+      fed.tables        = std::move(t);
+      fed.tablesFrom    = g.tables;
+    }
+    if(newField)
+    {
+      if(g.field)
+      {
+        auto fl      = std::make_shared<rs::HairField>();
+        fl->distance = g.field->distance;
+        fl->origin   = {g.field->origin[0], g.field->origin[1], g.field->origin[2]};
+        fl->cell     = g.field->cell;
+        fl->size     = {uint32_t(std::max(0, g.field->size[0])), uint32_t(std::max(0, g.field->size[1])), uint32_t(std::max(0, g.field->size[2]))};
+        fed.field    = std::move(fl);
+      }
+      else
+        fed.field = nullptr;
+      fed.fieldFrom = g.field;
+    }
+    rs::HairSim sim;
+    sim.tables = fed.tables;
+    sim.field  = fed.field;
+    glm::mat4 carry(1.f), fieldFrom(1.f);
+    for(int c = 0; c < 4; c++)
+      for(int r = 0; r < 4; r++)
+      {
+        carry[c][r]     = float(g.carry.e[size_t(c * 4 + r)]);
+        fieldFrom[c][r] = float(g.fieldFrom.e[size_t(c * 4 + r)]);
+      }
+    // a step the scene saw already is asked again only for its tables or grid: no time goes by
+    sim.step     = {.seconds   = fed.serial == g.serial ? 0.0 : g.seconds,
+                    .carry     = fed.serial == g.serial ? glm::mat4(1.f) : carry,
+                    .gravity   = {g.gravity[0], g.gravity[1], g.gravity[2]},
+                    .stiffness = g.stiffness,
+                    .damping   = g.damping,
+                    .cling     = g.cling,
+                    .awake     = g.awake,
+                    .serial    = g.serial,
+                    .fieldFrom = fieldFrom};
+    fed.serial   = g.serial;
+    fed.entity   = entity;
+    fed.mesh     = mesh;
+    scene.setHairSim(entity, mesh, std::move(sim));
+  }
+  for(auto it = f.fedHairs.begin(); it != f.fedHairs.end();)
+  {
+    if(asked.count(it->first))
+    {
+      ++it;
+      continue;
+    }
+    if(!it->second.entity.isNone())
+      scene.setHairSim(it->second.entity, it->second.mesh, std::nullopt);
+    it = f.fedHairs.erase(it);
+  }
+}
+
+void FvHost::Impl::keepHairDensity()
+{
+  if(detailMaking)
+    return;
+  int subdivision = 0;
+  {
+    std::lock_guard lock(settingsMutex);
+    subdivision = settings.subdivision;
+  }
+  for(const std::shared_ptr<Prop>& p : props)
+  {
+    const std::shared_ptr<Loaded>& f = p->figure;
+    if(!f || !f->dforce || !f->feed || f->wearsRunning > 0)
+      continue;
+    // on: at its density; off, what it was made at for it comes back (all of it, as room allows)
+    const bool  on   = f->dforce->hairDynamic();
+    const float want = on ? f->hairDensity : 1.f;
+    if(!f->hairDensityPending && !on)
+      continue;
+    const fv::SceneGraph& scene = f->fig->loaded.scene;
+    for(const fv::WornItem& w : f->fig->items)
+    {
+      const bool strands = std::any_of(w.meshes.begin(), w.meshes.end(), [&](int m) {
+        return m >= 0 && m < int(scene.meshes.size()) && scene.meshes[size_t(m)].geo && scene.meshes[size_t(m)].geo->ribbon;
+      });
+      if(!w.visible || !strands)
+        continue;
+      fv::WearQuality quality = fv::qualityOf(scene, w.meshes);
+      // finer than it should be is made coarser whenever it is; coarser (memory ran short, or the density went
+      // up) only when asked
+      const bool down = quality.strandKeep > want + 1e-3f, up = quality.strandKeep < want - 1e-3f && f->hairDensityPending;
+      if(!down && !up)
+        continue;
+      quality.strandKeep = want;
+      auto remade        = f->fig->remakeInputs(w.id, quality);
+      if(!remade)
+        continue;
+      detailMaking = true;
+      loaders.spawn([this, weak = std::weak_ptr<Loaded>(f), remade, flipped = f->texturesFlipped, subdivision] {
+        bool built = true;
+        try
+        {
+          fv::timing::Scope t("dynamic hair: an item made at its density");
+          fv::Figure::buildRemade(*remade);
+          fv::build::measureStrands(remade->scene, flipped);
+        }
+        catch(const std::exception& e)
+        {
+          LOGW("[fv] dynamic hair's density: %s\n", e.what());
+          built = false;
+        }
+        post([this, weak, remade, built, subdivision] {
+          detailMaking                  = false;
+          const std::shared_ptr<Loaded> f = weak.lock();
+          if(!built || !f || !inScene(f) || !f->fig->commitRemade(*remade, subdivision))
+            return;
+          publishWardrobe(*f);
+          if(f->feed)
+            feedWhole(*f);
+          // the next item, if any, from the next offer
+        });
+      });
+      return;
+    }
+    // every strand hair at it
+    f->hairDensityPending = false;
+  }
 }
 
 void FvHost::Impl::stepItemDetail(uint64_t key, bool up)
@@ -996,28 +1181,37 @@ void FvHost::Impl::showItem(const Loaded& f, const std::vector<std::pair<int, st
 //--------------------------------------------------------------------------------------------------
 // dForce
 
-// Topic "dforce/<prop>": {figure, enabled, mode, light, active, busy, draped}, when it changes.
+// Topic "dforce/<prop>": {figure, enabled, mode, light, active, busy, draped, hair}, when it changes. `hair`
+// is dynamic hair's: whether there is a strand hair for it (available), on, moving (awake), its stiffness,
+// damping and cling.
 void FvHost::Impl::publishDforce(Loaded& f, bool force)
 {
   if(!f.dforce)
     return;
-  const fv::physics::Cloth& d = *f.dforce;
-  if(!force && f.dforceVersion == d.version())
+  const fv::physics::Cloth& d       = *f.dforce;
+  const bool                strands = d.hasStrandHair();
+  if(!force && f.dforceVersion == d.version() && f.dforceStrands == strands)
     return;
   f.dforceVersion = d.version();
+  f.dforceStrands = strands;
   protocol->events().snapshot("dforce/" + f.id, {{"figure", f.id},
                                                  {"enabled", d.enabled()},
                                                  {"mode", d.mode() == fv::physics::ClothMode::eLive ? "live" : d.mode() == fv::physics::ClothMode::eLiveGpu ? "gpu" : "settle"},
                                                  {"light", d.light()},
                                                  {"active", d.active()},
                                                  {"busy", d.busy()},
-                                                 {"draped", d.draped()}});
+                                                 {"draped", d.draped()},
+                                                 {"hair", dforceHairState(d, strands, f.hairDensity)}});
 }
 
 // dforce.enable {prop, on}: cloth drapes (true) or shows the conforming shape (false);
 // dforce.mode {prop, mode}: "settle" (once the pose stops changing), "live" (every frame) or "gpu"
 // (every frame, on the experimental GPU solver, in a build with FV_PHYSICS_GPU);
 // dforce.light {prop, on}: the cloth simulates as a light copy of itself, its own vertices riding on it;
+// dforce.hair {prop, on?, stiffness?, damping?, cling?, density?, strands?}: dynamic hair, its spring,
+// damping and how much it clings to the body,
+// the share of its strands drawn while it is on and how many are simulated, apart from the cloth (dForce
+// stays on or off);
 // dforce.resimulate {prop} settles the cloth now.
 Json FvHost::Impl::dforceCommand(const std::string& cmd, const Json& args)
 {
@@ -1035,6 +1229,32 @@ Json FvHost::Impl::dforceCommand(const std::string& cmd, const Json& args)
     figure->dforce->setMode(dforceMode(args.value("mode", "settle")));
   else if(cmd == "light")
     figure->dforce->setLight(args.value("on", true));
+  else if(cmd == "hair")
+  {
+    fv::physics::Cloth& d = *figure->dforce;
+    if(args.contains("stiffness") || args.contains("damping"))
+      d.setHairMotion(args.value("stiffness", d.hairStiffness()), args.value("damping", d.hairDamping()));
+    if(const auto c = args.find("cling"); c != args.end() && c->is_number())
+      d.setHairCling(c->get<float>());
+    if(const auto n = args.find("strands"); n != args.end() && n->is_number())
+      d.setHairStrands(size_t(std::max(0.0, n->get<double>())));
+    if(const auto k = args.find("density"); k != args.end() && k->is_number())
+    {
+      const float density = std::clamp(k->get<float>(), kLeastHairDensity, 1.f);
+      if(density != figure->hairDensity)
+      {
+        figure->hairDensity        = density;
+        figure->hairDensityPending = true;
+      }
+    }
+    // apart from the cloth: dForce stays as it is
+    if(const auto on = args.find("on"); on != args.end() && on->is_boolean())
+    {
+      d.setHairDynamic(on->get<bool>());
+      figure->hairDensityPending = true;
+    }
+    keepHairDensity();
+  }
   else
     figure->dforce->resimulate();
   publishDforce(*figure, true);

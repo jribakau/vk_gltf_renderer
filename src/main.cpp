@@ -223,6 +223,16 @@ auto main(int argc, char** argv) -> int
                              frameStream->setFullChroma(streamFullChroma);
                          }},
                         &streamFullChroma);
+  // The host's window is in the background (Figure Viewer's Preferences › Idle in the background): the
+  // loop keeps to a frame a second, a refining still included, until it is set back. Runtime only.
+  bool streamBackground = false;
+  parameterRegistry.add({.name            = "streamBackground",
+                         .help            = "The host's window is in the background: a --stream run keeps to a frame a second (a refining still too) until it is cleared; changeable at runtime",
+                         .callbackSuccess = [&frameStream, &streamBackground](const nvutils::ParameterBase* const) {
+                           if(frameStream)
+                             frameStream->setBackground(streamBackground);
+                         }},
+                        &streamBackground);
   parameterRegistry.add({"streamFps", "Frame-rate cap of a --stream run"}, &streamFps);
   // Figure Viewer: its UI talks to the --stream server directly (fv_protocol.hpp); the token keeps
   // other local processes and pages out.

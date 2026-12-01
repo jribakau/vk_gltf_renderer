@@ -1,0 +1,25 @@
+// Dynamic strand hair's passes (hair_sim.h.slang), in the order 0, 1, 3, 2: pass 0 and 3 a thread per
+// simulated point, pass 1 a thread per strand, pass 2 a thread per cage vertex. Every buffer is HairPushConstant::hair's.
+
+#include "hair_sim.h.slang"
+
+[[vk::push_constant]]
+ConstantBuffer<HairPushConstant> pc;
+
+[shader("compute")]
+[numthreads(HAIR_WORKGROUP, 1, 1)]
+void main(uint3 tid: SV_DispatchThreadID)
+{
+  const uint i = tid.x;
+  if(i >= pc.count)
+    return;
+  HairBuffers* hb = pc.hair;
+  if(pc.pass == 0u)
+    hairPreparePoint(hb, i);
+  else if(pc.pass == 1u)
+    hairStepStrand(hb, i);
+  else if(pc.pass == 3u)
+    hairDrawPoint(hb, i);
+  else
+    hb->out[i] = hairFollowVertex(hb, i);
+}

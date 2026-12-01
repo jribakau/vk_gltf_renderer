@@ -20,6 +20,15 @@
 //   renderer's compute solver). One that must stay on its thread is stepped in pump() itself, so
 //   its drape is written the same frame.
 //
+// - Dynamic hair (experimental, setHairDynamic; physics/hair/dynamic.hpp), beside any of those: the
+//   strand hair stepped every frame on the pool, its roots on the newest pose, each point drawn toward
+//   its shape at that pose (its style, or where the last settle left it) by a spring stiff at the root
+//   and loose at the tip, so it lags, swings and settles back as the figure is moved, posed or played.
+//   Its state is kept across poses, dials and settles; it rests once nothing has moved it for a while.
+//   A styled hair whose Gravity is off moves too, toward its style. It is not the cloth's: it steps with
+//   dForce off as on, and the cloth's switch, mode and settles neither start, stop nor reset it; while it
+//   is on it owns its hair's drape, a settle (dForce on, the hair's Gravity on) only giving it its target.
+//
 // The drape is a hidden channel per mesh ("dforce:<mesh>", weight 1) holding the cage deltas whose
 // skinning gives the simulated shape, so the renderer sees it as any other morph, and turning
 // dForce off sets the channels to 0.
@@ -40,6 +49,7 @@
 #include <string>
 #include <vector>
 
+#include <figure/physics/hair/dynamic.hpp>
 #include <figure/physics/hair/strands.hpp>
 #include <figure/physics/cloth/coarse.hpp>
 #include <figure/physics/cloth/leash.hpp>
@@ -47,6 +57,10 @@
 #include <figure/math/xform.hpp>
 #include <figure/morph/morph_set.hpp>
 #include <figure/scene/graph.hpp>
+
+namespace fv::dson {
+struct DforceData;
+}
 
 namespace fv::physics::cloth {
 struct Surface;
@@ -114,6 +128,58 @@ public:
   void setLight(bool on);
   bool light() const { return lightCloth; }
 
+  // Dynamic hair (physics/hair/dynamic.hpp): the figure's strand hair simulated every frame. Off at first,
+  // and apart from the cloth: it doesn't turn dForce on, steps while dForce is off, and the cloth's switch
+  // leaves it running (see the top of this file).
+  void setHairDynamic(bool on);
+  bool hairDynamic() const { return m_hairDynamic; }
+  // Its spring toward the hair's shape, as a share of the tuned one (0 to kMostHairStiffness), and the
+  // share of the strands' speed lost every 1/60 s (0 to 1)
+  static constexpr float kMostHairStiffness = 4.f;
+  void  setHairMotion(float stiffness, float damping);
+  float hairStiffness() const { return m_hairOptions.stiffness; }
+  float hairDamping() const { return m_hairOptions.damping; }
+  // How much it clings to the body and what it wears where it falls near them, 0 to 1 (hair::clingMove)
+  void  setHairCling(float cling);
+  float hairCling() const { return m_hairOptions.cling; }
+  // Whether the figure is shown in the scene (its prop and every prop it rides on visible): a hidden
+  // figure's hair isn't stepped, nor its grid baked, and goes on from where it stood once shown again
+  void setHairShown(bool shown) { m_hairShown = shown; }
+  // How many of its strands are simulated at most (hair::kFewestSimulated to kMostSimulatedAsked), the rest
+  // following them; a change makes it again, from its shape
+  void   setHairStrands(size_t most);
+  size_t hairStrands() const { return m_hairStrands; }
+  // Dynamic hair stepped on the GPU (shaders/hair_sim.h.slang, the renderer's deform chain): this side makes
+  // each hair's tables once, the colliders' grid when their bones move and a step a frame while it moves,
+  // and the host hands them to the retained scene (gpuHairs). Off, it is stepped here, on the pool, and
+  // written as the hair's drape, the CPU reference. Set by the host before the hair is first built.
+  bool hairOnGpu = false;
+  // What the GPU steps, a hair at a time: its tables (the same object while its strands are), the grid
+  // in its mesh's space (null: none), and the frame's step: the seconds it went on, the figure's move in
+  // the world as a carry in the mesh's space, gravity there, its spring and damping, whether it moves at
+  // all, and a count that goes up with every step asked
+  struct GpuHair
+  {
+    int                                         mesh = -1;
+    std::shared_ptr<const hair::GpuTables>      tables;
+    std::shared_ptr<const hair::GpuField>       field;
+    double                                      seconds = 0;
+    Mat4                                        carry;
+    std::array<float, 3>                        gravity{0, -980, 0};
+    float                                       stiffness = 1, damping = 0.03f, cling = 0.5f;
+    bool                                        awake     = true;
+    uint64_t                                    serial    = 0;
+    // the mesh's space now to the grid's: the grid follows the bone that carries most of the hair (its
+    // head) between bakes, so the bakes can be few
+    Mat4                                        fieldFrom;
+  };
+  const std::vector<GpuHair>& gpuHairs() const { return m_gpuHairs; }
+
+  // Whether the figure wears a strand hair dynamic hair would move (shown, in the simulation, not frozen).
+  bool hasStrandHair() const;
+  // Dynamic hair is moving: neither off nor at rest.
+  bool hairAwake() const;
+
   // Whether anything worn would be draped.
   bool active() const;
   bool enabled() const { return m_enabled; }
@@ -172,7 +238,42 @@ public:
 
 private:
   struct Job;
+  struct LiveHair;
+  // What the cloth drapes: the shown meshes dForce simulates (a strand hair whose Gravity is on too)
   std::vector<int>     dynamics() const;
+  // What dynamic hair moves now (empty while it is off), and whether it moves `mesh`, whose drape is
+  // then its own and no business of the cloth's switch
+  std::vector<int> dynamicHairs() const;
+  bool             hairOwns(int mesh) const;
+  // The time dynamic hair goes by: the clock above, else the steady clock
+  std::chrono::steady_clock::time_point hairNow() const;
+  // Whether a mesh's dForce settings would have dynamic hair move it now
+  bool movesAsHair(const dson::DforceData& data) const;
+  // Dynamic hair: built (after a short wait) for the strands shown, its last step's drapes written and
+  // its next step started. True when it wrote drapes.
+  bool pumpHair();
+  // Dynamic hair: made again for the hair and colliders as they are now, carrying what it can of the
+  // last one's state
+  void buildHair();
+  // Dynamic hair: the next step launched on the pool from the figure as it is now, if anything moves it
+  void launchHair(std::chrono::steady_clock::time_point now);
+  // ... or asked of the GPU (hairOnGpu): the frame's step for each hair, into m_gpuHairs
+  void askHairGpu(std::chrono::steady_clock::time_point now);
+  // Hair's colliders as drawn: a garment's slot holds it undraped, as modelled, often well off the body
+  // where its drape hangs (an off-shoulder dress's sleeves), and meeting that held the hair on an invisible
+  // shell. Per drape of `job`, the drape target drawn on it and its weight ({null, 0}: none): what to bake
+  // again for when it changes.
+  std::vector<std::pair<const void*, double>> drapeKey(const Job& job) const;
+  // Per slot of `job`, its garment with the drape drawn on it: a skinned one's rest cage in its mesh's
+  // space (its restLocal), to skin at the bones wanted; else its shape in the job's space (its posed).
+  // Empty: the slot as the job has it.
+  std::vector<std::vector<float>> drapedShapes(const Job& job) const;
+  // Strand hair's settle waits for the cloth's to land, to meet the garments where they drape
+  void startHairSettle();
+  // FV_HAIR_DUMP's diagnostic
+  void dumpHair() const;
+  // Dynamic hair off, or let go: each hair it moved back to its settle's drape, or to its style
+  void dropHair();
   std::shared_ptr<Job> prepare(uint64_t generation, bool live) const;
   bool                 apply(const Job& job, const std::vector<std::vector<float>>& positions);
   // A job's drapes from its positions: each one's cage deltas, in job.drapes' order. Any thread. `rests` and
@@ -201,6 +302,8 @@ private:
   // Holds this drape on a mesh: cage deltas, xyz per cage vertex. True when written.
   void dropStale();
   bool writeDrape(int mesh, const std::vector<float>& delta);
+  // ... or this target, made off the owner's thread (dynamic hair's)
+  bool writeTarget(int mesh, std::shared_ptr<const mesh::RenderTarget> target);
   // World down, in cm/s^2, in the job's space.
   std::array<float, 3> currentGravity() const;
   bool                           pumpLive();
@@ -252,8 +355,10 @@ private:
   std::shared_ptr<std::atomic<bool>>             m_jobStale;                // m_job's: an edit has made it out of date
   bool                                           m_jobOnGpu = false;        // m_job runs on the GPU solver
   uint64_t                                       m_jobGen = 0;
-  // strand hair's settle, on the pool beside the cloth's: the positions per hair of its snapshot
+  // strand hair's settle, on the pool after the cloth's (m_hairWaiting: its snapshot waits for that to
+  // land): the positions per hair of its snapshot
   std::shared_ptr<Job>                           m_hairSnapshot;
+  bool                                           m_hairWaiting = false;
   std::future<std::vector<std::vector<float>>>   m_hairJob;
   std::shared_ptr<std::atomic<bool>>             m_hairStale;
   uint64_t                                       m_hairGen = 0;
@@ -342,6 +447,21 @@ private:
   mutable std::map<uint64_t, MadeCopy> m_coarse;
   // and the light copies of cloth, the same way (null: one that isn't copied)
   mutable std::map<uint64_t, std::shared_ptr<const physics::cloth::CoarseCloth>> m_light;
+  // Dynamic hair: on, its options, and what it runs on (null: none built yet, or nothing to move). Its
+  // targets: each hair mesh's drape from the last settle that landed while it was on (rest-space cage
+  // deltas), the shape it is drawn toward at the pose; none: its style. A build is due once things
+  // stop changing (m_hairDue), as a settle is.
+  bool                                             m_hairDynamic = false;
+  hair::DynamicOptions                             m_hairOptions;
+  bool                                             m_hairShown = true;
+  size_t                                           m_hairStrands = hair::kMostSimulated;
+  std::shared_ptr<LiveHair>                        m_liveHair;
+  std::map<int, std::shared_ptr<const std::vector<float>>> m_hairTargets;
+  bool                                             m_hairBuildDue = false;
+  std::chrono::steady_clock::time_point            m_hairDue;
+  bool                                             m_hairWasAwake = false;
+  std::vector<GpuHair>                             m_gpuHairs;
+  uint64_t                                         m_gpuSerial = 0;
   // the GPU's solver must be driven on this thread (a GPU with one queue): Live writes each of its steps
   // as it is, which Live's proxy isn't made for, so a Live job on it meets the body as itself
   bool m_gpuOnThisThread = false;

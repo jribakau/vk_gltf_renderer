@@ -90,6 +90,7 @@ set(TEST_SOURCES
     figure/test_nif.cpp
     figure/test_bind_cache.cpp
     figure/test_hair_strands.cpp
+    figure/test_hair_dynamic.cpp
     figure/test_collider.cpp
     figure/test_contact.cpp
     figure/test_rain.cpp

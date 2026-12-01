@@ -505,6 +505,13 @@ Json FvHost::Impl::journalState(const Json& scope)
     ops.push_back(op("dforce.enable", {{"prop", id}, {"on", f.dforce->enabled()}}));
     ops.push_back(op("dforce.mode", {{"prop", id}, {"mode", dforceModeName(f.dforce->mode())}}));
     ops.push_back(op("dforce.light", {{"prop", id}, {"on", f.dforce->light()}}));
+    ops.push_back(op("dforce.hair", {{"prop", id},
+                                     {"on", f.dforce->hairDynamic()},
+                                     {"stiffness", f.dforce->hairStiffness()},
+                                     {"damping", f.dforce->hairDamping()},
+                                     {"cling", f.dforce->hairCling()},
+                                     {"density", f.hairDensity},
+                                     {"strands", f.dforce->hairStrands()}}));
   }
   return ops;
 }
@@ -696,6 +703,16 @@ std::string FvHost::Impl::journalLabel(const std::string& cmd, const Json& args,
     return "dForce " + on();
   if(cmd == "dforce.light")
     return "Light cloth " + on();
+  if(cmd == "dforce.hair")
+  {
+    if(args.contains("on"))
+      return "Dynamic hair " + on();
+    if(args.contains("density"))
+      return "Dynamic hair's drawn strands";
+    if(args.contains("strands"))
+      return "Dynamic hair's simulated strands";
+    return args.contains("stiffness") ? "Dynamic hair stiffness" : "Dynamic hair damping";
+  }
   if(cmd == "dforce.mode")
   {
     const std::string mode = args.value("mode", "settle");
@@ -753,7 +770,8 @@ Json FvHost::Impl::journaled(const std::string& cmd, const Json& args, const std
   bool merges = cmd == "morph.set" || cmd == "material.set" || cmd == "lighting.set" || cmd == "backdrop.set" || cmd == "camera.set"
                 || (cmd == "pose.set" && !args.contains("label")) || (cmd == "figure.contact" && !args.contains("on") && !args.contains("self"))
                 || (cmd == "figure.rain" && !args.contains("on") && !args.contains("seed")) || (cmd == "physics.set" && (args.contains("strength") || args.contains("parts")) && !args.contains("on"))
-                || (cmd == "physics.secondary" && !args.contains("on")) || (cmd == "physics.soft" && !args.contains("on"));
+                || (cmd == "physics.secondary" && !args.contains("on")) || (cmd == "physics.soft" && !args.contains("on"))
+                || (cmd == "dforce.hair" && !args.contains("on"));
   if(cmd == "node.set")
     merges = !args.contains("visible") && !args.contains("offCamera") && args.contains("transform") && !args["transform"].is_null();
   if(cmd == "prop.set")
@@ -853,7 +871,7 @@ Json FvHost::Impl::applyOp(const Json& o)
     return wardrobeTight(args);
   if(cmd == "wardrobe.fit")
     return wardrobeFit(args);
-  if(cmd == "dforce.enable" || cmd == "dforce.mode" || cmd == "dforce.light")
+  if(cmd == "dforce.enable" || cmd == "dforce.mode" || cmd == "dforce.light" || cmd == "dforce.hair")
     return dforceCommand(cmd.substr(std::string("dforce.").size()), args);
   if(cmd == "lighting.set")
     return lightingSet(args);

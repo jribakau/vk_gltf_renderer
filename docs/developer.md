@@ -1061,6 +1061,83 @@ and the shapes are uncalibrated. Not grown: clumping, random angles, auto partin
 A hair is drawn with a point per centimetre (`kGrownSegmentCm`), not the file's 0.3 cm, and a mesh
 grows at most `kMostHairsGrown`.
 
+### Dynamic strand hair (experimental)
+
+A dForce strand hair otherwise settles once, after the pose stops (`physics::hair::settle`), and in between
+follows its skin rigidly. Dynamic hair (`Cloth::setHairDynamic`, the protocol's `dforce.hair`, the app's
+Physics tab) steps it every frame instead, so it trails a move, swings and comes back to its shape, as a
+game's hair does. It is the settle's chain (follow-the-leader with Müller's velocity correction, the
+file's shape stiffness, the colliders' distance field) stepped without end, with what a real-time hair
+system adds ([`figure/physics/hair/dynamic.hpp`](../figure/physics/hair/dynamic.hpp), `hair::Dynamic`):
+
+- each simulated point is drawn toward its **target**, the hair's shape at the newest pose, by an implicit
+  spring whose compliance runs geometrically from stiff at the root to loose at the tip (`dynamicPull`);
+  the roots sit on their targets, which are eased across a frame's small steps;
+- light damping (the user's) and a speed clamp instead of the settle's heavy damping;
+- every strand that isn't simulated follows its `kLeads` nearest simulated strands, blended by how near
+  their roots are: one lead each had neighbours following different leads part and cross as they swung,
+  which read as fuzz;
+- each span leans toward its own direction on the targets, not toward the authored bend turned as the span
+  above turned (the settle's), and the lean is taken out of the speed (applied to the previous position
+  too, and kept out of the velocity correction), as is a contact's push away from a collider: at light
+  damping each of these otherwise kept a strand (a curl most) swinging, shaking or bouncing for good.
+
+Its settings (`dforce.hair`, the Physics tab, saved in the scene): the spring's Stiffness, the Damping, how
+many strands are simulated (`Cloth::setHairStrands`, made again from its shape when changed) and the share
+of its strands drawn while it is on (`Loaded::hairDensity`): the host makes the hair item again at that
+`WearQuality::strandKeep` (`keepHairDensity`, one item at a time on the loaders, as a memory step of
+detail is), each kept strand as much wider, and the memory plan's own steps up stop at it; turned off,
+it comes back up as room allows. Fewer strands drawn is what makes a moving hair cheap: each frame's
+cage is refined into every drawn ribbon on the GPU and its BLAS refitted.
+
+The target is the hair's rest cage plus the drape of the last settle that landed while it was on (its
+style when it has none, as for a styled hair whose Gravity is off, which dynamic hair moves too), skinned
+each step. Only `kMostSimulated` strands are simulated, spread over the file's order; every other strand
+follows the simulated one whose root is nearest its own, each of its points moved off its target as far as
+the lead's point as far along it (`Dynamic::follow`), as a game grows its drawn strands from its guides.
+
+**On the GPU** (the app's way; `Cloth::hairOnGpu`, set by the host where the retained scene is the renderer's,
+`FV_HAIR_CPU=1` for the CPU's): the same step in compute, in the frame's deform chain, where the hair is
+drawn. [`shaders/hair_sim.h.slang`](../shaders/hair_sim.h.slang) holds the math, compiled as C++ by
+`HairDynamicOnTheGpu.*` against `hair::Dynamic` (the CPU's, which stays the reference and fallback) and by the
+fake backend. `rs::Residency::refineChains` runs it between the skin of the hair's cage and the cage's
+refinement into ribbons, so the targets and roots are the pose this frame draws: the skin poses the cage into
+the hair's own targets buffer, pass 0 (a thread a simulated point) keeps last frame's targets to ease from
+and carries the state by the figure's move in the world, pass 1 (a thread a simulated strand) takes the
+frame's fixed small steps of 1/120 s (a clock carrying what is left over, a long frame stepping no further
+than 1/15 s), pass 3 (a thread a simulated point) puts each where it is drawn, between the last two small
+steps by how far the frame is past the last, the root on this frame's scalp, and pass 2 (a thread a cage
+vertex) makes every strand point from those into the cage the refinement reads, at the spans and shares
+along its leads made once with the tables (`GpuTables::cageLead`, `cageShare`: a vertex searching its
+leads' points each frame cost about 0.6 ms more GPU a frame on a 1.4M-point hair). The BLASes are refitted from it,
+built again every `reshapeGapFrames` while it moves and once as it comes to rest.
+
+What crosses each frame is small: the CPU makes a hair's tables once (`hair::Dynamic::gpuTables`: strands,
+leads and shares, simulated points), the colliders' distance grid in the hair's mesh's space when their bones
+move (baked on the pool, uploaded as a buffer), and a step: the frame's seconds, the figure's move as a carry,
+gravity, stiffness and damping (`Cloth::gpuHairs`, `FvHost::Impl::feedHairs`, `RetainedScene::setHairSim`,
+[`src/scene_hair.hpp`](../src/scene_hair.hpp)). It rests once nothing has moved it for as long as its damping
+takes to bring a swing down to a hundredth, and a second: nothing is read back. `FV_HAIR_PROBE=<cage vertices>`
+reads one strand tip of a cage that large back every frame and logs how it moved (`hair probe`): the
+smoothness measure.
+
+[`Cloth`](../figure/physics/cloth/cloth.hpp) drives it beside the settle or Live cloth (`pumpHair`), but apart
+from them: it doesn't turn dForce on, steps while dForce is off, and the cloth's switch, mode and settles
+neither start, stop nor reset it (`hairOwns`: while it is on, its hair's drape is its own; a settle,
+dForce on and the hair's Gravity on, only lands as its target; on the GPU it lands as the hair's morph,
+which the skin poses into the targets). Built
+from the same job as a settle (`prepare`), it launches (on the CPU) one step a frame on the pool from the figure's
+current skin, carrying the points by the figure's move in the world (`hair::Dynamic::carry`, from the
+host's placement) so they stay where they were while the targets move away; a step's drape lands the
+next frame as the mesh's `dforce:<mesh>` morph (`writeTarget`), which the GPU refines like any dial
+step on hair. The colliders' field is made again on the pool when their bones move, the steps meeting the
+last one meanwhile. A pose, a settle landing or a dial on the hair or a collider rebuilds the inputs and
+carries the points over (`Dynamic::sameStrands`); it rests, writing nothing, once nothing has moved it and
+all but `kHairAwakeShare` of its strands have been still for `kHairRestSeconds` (once that still, only a
+step moving more than `kHairStirShare` of them stirs it again), so the still can begin: a few strands
+caught on a collider tremble by a millimetre or two and never are. `HairDynamicOnAFigure.ARealHairsFrameCost` (with `DAZ_LIBRARY`)
+prints what a frame costs on a real hair.
+
 ### Adding a new KHR_materials_* extension
 
 1. Define a new `MAT_EXT_<NAME>` flag in [`gltf_material_config.h`](../shaders/gltf_material_config.h),

@@ -185,7 +185,15 @@ namespace {
 // 89: play mode's cars: N (the `play` event's kCarHere bit) puts one ahead, the scene's nearest or the next
 // of play.start's `cars`; a car is driven (mode `drive`), the topic's vehicle, cars, gear and handbrake.
 // An older renderer ignores both, and finds no car in a model with wheels.
-constexpr int kProtocolVersion = 89;
+// 90: dynamic hair (experimental): dforce.hair {prop, on?, stiffness?, damping?}, the `dforce/<prop>`
+// topic's `hair` ({available, on, awake, stiffness, damping}) and the figure's scene.state `dforceHair`.
+// An older renderer refuses the command, and its topic has no `hair`.
+// 91: dynamic hair apart from the cloth (dforce.hair no longer turns dForce on), and its drawn and simulated
+// strands: dforce.hair's `density` and `strands`, the topic's and scene.state's too. An older renderer
+// ignores both.
+// 92: dynamic hair's cling to the body (dforce.hair's `cling`, 0 to 1), the topic's and scene.state's too.
+// An older renderer ignores it.
+constexpr int kProtocolVersion = 92;
 // An idle event stream sends a comment this often, which keeps it open and finds dead clients.
 constexpr auto kHeartbeat = 15s;
 }  // namespace

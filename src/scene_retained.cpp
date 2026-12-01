@@ -75,7 +75,7 @@ std::array<float, 2> ClipRecord::range() const
 bool SceneChanges::empty() const
 {
   return !structure && instances.empty() && transforms.empty() && visibility.empty() && copies.empty() && morphWeights.empty() && meshes.empty() && displacements.empty() && hd.empty()
-         && materials.empty() && lights.empty() && skins.empty() && !features && !iesProfiles && !water;
+         && materials.empty() && lights.empty() && skins.empty() && !features && !iesProfiles && !water && hairs.empty();
 }
 
 RetainedScene::RetainedScene()
@@ -758,6 +758,26 @@ void RetainedScene::setMorphWeights(EntityId id, std::vector<float> weights)
     e->mesh->morphWeights = std::move(weights);
     m_changes.morphWeights.insert(id);
   }
+}
+
+void RetainedScene::setHairSim(EntityId entity, MeshId mesh, std::optional<HairSim> sim)
+{
+  assertOwner();
+  const std::pair<EntityId, MeshId> key{entity, mesh};
+  if(!sim)
+  {
+    if(m_hairSims.erase(key))
+      m_changes.hairs.insert(key);
+    return;
+  }
+  m_hairSims[key] = std::move(*sim);
+  m_changes.hairs.insert(key);
+}
+
+const HairSim* RetainedScene::hairSim(EntityId entity, MeshId mesh) const
+{
+  const auto it = m_hairSims.find({entity, mesh});
+  return it == m_hairSims.end() ? nullptr : &it->second;
 }
 
 void RetainedScene::setEntityLight(EntityId id, LightId light)

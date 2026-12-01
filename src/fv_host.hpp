@@ -262,10 +262,18 @@
 //                                                (FV_DFORCE_LIGHT=<cm> another width), its own vertices riding on
 //                                                it (figure/physics/cloth/coarse.hpp): a fine garment drapes and
 //                                                follows a clip in a fraction of the time, a little stiffer
+//   dforce.hair     {prop, on?, stiffness?, damping?, density?, strands?}   dynamic hair (experimental, figure/physics/hair/dynamic.hpp):
+//                                                the figure's strand hair simulated every frame, so it trails,
+//                                                swings and settles back as the figure is moved, posed or
+//                                                played, whether dForce drapes the cloth or not (it leaves
+//                                                dForce as it is). stiffness 0..4 (1 as tuned), damping 0..1
+//                                                (protocol 90); density 0.1..1, the share of its strands drawn
+//                                                while it is on, each wider; strands 512..8192, how many are
+//                                                simulated (protocol 91)
 //   scene.state / scene.restore {prop}           a scene file's part of a prop: source, kind, worn, dials, pose,
 //                                                material presets, skin, eyes and makeup (rel | null, once
 //                                                chosen), material edits, collision and dForce on/off, dForce's
-//                                                mode and light cloth; restored after the add-ons: presets (eye-only ones as
+//                                                mode, light cloth and dynamic hair; restored after the add-ons: presets (eye-only ones as
 //                                                eyes), skin, eyes, makeup, worn items' colours, edits. A worn
 //                                                item's `id` is the "i:N" it goes back on under; the edits name
 //                                                the surfaces in use, so a taken-off item's count for nothing. A prop's id is
@@ -379,7 +387,7 @@
 // cloth: {able, native, on, strength}, meshes: [scene mesh], color?: rel | null}}, collision: {enabled,
 // busy, corrected}}; `color` is the colour preset on the item, from wardrobe.color or the last preset that
 // reached it, null for its own; absent, it is as it was worn), "dforce/<prop>"
-// ({figure, enabled, mode, active, busy, draped}), "contact/<prop>" ({enabled, busy, patches, softness, bulge,
+// ({figure, enabled, mode, light, active, busy, draped, hair: {available, on, awake, stiffness, damping, density, strands}}), "contact/<prop>" ({enabled, busy, patches, softness, bulge,
 // reach}, for a figure with body contact), "rain/<prop>" ({enabled, busy, amount, time, dried, seed, beads,
 // tracks, landed, runs, dripped}, for a person); a prop's topics
 // are dropped when it leaves the scene. "lighting" is the lighting.set shape, plus read-only

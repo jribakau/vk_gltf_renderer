@@ -79,8 +79,10 @@ DistanceField::DistanceField(const std::vector<cloth::Surface>& colliders, float
     }
   if(faces.empty())
     return;
-  m_lo = {std::max(from.x, lo.x - band), std::max(from.y, lo.y - band), std::max(from.z, lo.z - band)};
-  hi   = {std::min(to.x, hi.x + band), std::min(to.y, hi.y + band), std::min(to.z, hi.z + band)};
+  // the faces' box out to the far nodes (kFar), within the box asked for
+  const float out = std::max(band, kFar);
+  m_lo = {std::max(from.x, lo.x - out), std::max(from.y, lo.y - out), std::max(from.z, lo.z - out)};
+  hi   = {std::min(to.x, hi.x + out), std::min(to.y, hi.y + out), std::min(to.z, hi.z + out)};
   m_nx = int((hi.x - m_lo.x) / m_cell) + 2;
   m_ny = int((hi.y - m_lo.y) / m_cell) + 2;
   m_nz = int((hi.z - m_lo.z) / m_cell) + 2;
@@ -129,6 +131,51 @@ DistanceField::DistanceField(const std::vector<cloth::Surface>& colliders, float
       }
     }
   });
+  fillFar();
+}
+
+void DistanceField::fillFar()
+{
+  // Two chamfer passes, forward then back, over the nodes the band left unknown: each from its 13
+  // neighbours already passed, by the step to it (a cell, its face or its body diagonal). Only from a
+  // node outside (0 or more): the inside past the band stays unknown, walled off by the band's own
+  // negative nodes, so a point deep in a body is still let be.
+  const size_t        sx = 1, sy = size_t(m_nx), sz = size_t(m_nx) * m_ny;
+  std::vector<uint8_t> fixed(m_d.size());
+  for(size_t i = 0; i < m_d.size(); i++)
+    fixed[i] = m_d[i] < kUnset;
+  const float step[4] = {0.f, m_cell, m_cell * 1.41421356f, m_cell * 1.73205081f};
+  const auto  pass    = [&](int dir) {
+    const int z0 = dir > 0 ? 0 : m_nz - 1, y0 = dir > 0 ? 0 : m_ny - 1, x0 = dir > 0 ? 0 : m_nx - 1;
+    for(int z = z0; z >= 0 && z < m_nz; z += dir)
+      for(int y = y0; y >= 0 && y < m_ny; y += dir)
+        for(int x = x0; x >= 0 && x < m_nx; x += dir)
+        {
+          const size_t i = size_t(x) * sx + size_t(y) * sy + size_t(z) * sz;
+          if(fixed[i])
+            continue;
+          float best = m_d[i];
+          // the neighbours a pass this way has already been at: the layer before, the row before in this
+          // layer, and the node before in this row
+          for(int dz = -1; dz <= 0; dz++)
+            for(int dy = -1; dy <= 1; dy++)
+              for(int dx = -1; dx <= 1; dx++)
+              {
+                if(dz == 0 && (dy > 0 || (dy == 0 && dx >= 0)))
+                  continue;
+                const int nx = x + dx * dir, ny = y + dy * dir, nz = z + dz * dir;
+                if(nx < 0 || ny < 0 || nz < 0 || nx >= m_nx || ny >= m_ny || nz >= m_nz)
+                  continue;
+                const float v = m_d[size_t(nx) * sx + size_t(ny) * sy + size_t(nz) * sz];
+                if(v >= 0 && v < kUnset)
+                  best = std::min(best, v + step[std::abs(dx) + std::abs(dy) + std::abs(dz)]);
+              }
+          if(best <= kFar)
+            m_d[i] = best;
+        }
+  };
+  pass(1);
+  pass(-1);
 }
 
 }  // namespace fv::physics

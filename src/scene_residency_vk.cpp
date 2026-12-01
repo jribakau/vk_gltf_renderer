@@ -41,6 +41,7 @@
 #include "sampled_image.hpp"
 #include "scene_material_bits.hpp"
 #include "shaders/animation_io.h.slang"
+#include "shaders/hair_sim.h.slang"
 #include "shaders/shaderio.h"
 #include "_autogen/emissive_texels.comp.slang.h"
 #include "staging_config.hpp"
@@ -513,6 +514,60 @@ void VulkanGpuBackend::dispatchDeform(const DeformDispatch& d)
     vkCmdPushConstants(m_cmd, m_deformPipelines.skinLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
   }
   vkCmdDispatch(m_cmd, groups, 1, 1);
+}
+
+void VulkanGpuBackend::dispatchHair(uint32_t pass, uint32_t count, BufferHandle buffers)
+{
+  if(!recording("dispatchHair") || !count)
+    return;
+  flushBuilds();
+  flushUploads();
+  if(!m_deformPipelines.skin)
+    m_deformPipelines.create(m_info.device);
+  const uint64_t address = buffers ? bufferAddress(buffers) : 0;
+  if(!address)
+  {
+    LOGE("VulkanGpuBackend::dispatchHair: a dead or unknown buffer\n");
+    return;
+  }
+  shaderio::HairPushConstant pc{};
+  pc.hair  = reinterpret_cast<shaderio::HairBuffers*>(address);
+  pc.pass  = pass;
+  pc.count = count;
+  vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_deformPipelines.hair);
+  vkCmdPushConstants(m_cmd, m_deformPipelines.hairLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+  vkCmdDispatch(m_cmd, (count + HAIR_WORKGROUP - 1) / HAIR_WORKGROUP, 1, 1);
+}
+
+void VulkanGpuBackend::readBack(BufferHandle src, uint64_t offset, uint64_t bytes, std::function<void(const std::byte*)> done)
+{
+  if(!recording("readBack") || !bytes)
+    return;
+  const auto s = m_buffers.find(src.value);
+  if(s == m_buffers.end() || !s->second.buffer.buffer || offset + bytes > s->second.size)
+    return;
+  flushBuilds();
+  flushUploads();
+  auto host = std::make_shared<nvvk::Buffer>();
+  if(m_info.alloc->createBuffer(*host, bytes, VK_BUFFER_USAGE_2_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+                                VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+     != VK_SUCCESS)
+    return;
+  VkMemoryBarrier2 barrier{.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                           .srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                           .dstStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT};
+  VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
+  vkCmdPipelineBarrier2(m_cmd, &dep);
+  const VkBufferCopy region{.srcOffset = offset, .dstOffset = 0, .size = bytes};
+  vkCmdCopyBuffer(m_cmd, s->second.buffer.buffer, host->buffer, 1, &region);
+  retire([alloc = m_info.alloc, host, done = std::move(done)] {
+    alloc->invalidateBuffer(*host);
+    if(done && host->mapping)
+      done(reinterpret_cast<const std::byte*>(host->mapping));
+    alloc->destroyBuffer(*host);
+  });
 }
 
 // ---------- Buffers ----------

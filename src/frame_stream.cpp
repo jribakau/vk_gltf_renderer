@@ -198,6 +198,8 @@ struct FrameStream::Impl
   // the app presents the frames itself (present_policy.hpp), and a /frame waits for one to be copied
   std::atomic<bool> localViewer{false};
   std::atomic<bool> frameWanted{false};
+  // the host's window is in the background (setBackground): the loop keeps to backgroundFps
+  std::atomic<bool> background{false};
 
   present_policy::Viewers viewers() const { return {clients.load(), localViewer.load(), frameWanted.load()}; }
   // The encoder is done with a frame (encoder thread, holding no lock): wakes a waiting /frame.
@@ -245,6 +247,12 @@ void FrameStream::setFullChroma(bool fullChroma)
 void FrameStream::setLocalViewer(bool local)
 {
   if(m_impl->localViewer.exchange(local) != local)
+    m_impl->wake();
+}
+
+void FrameStream::setBackground(bool background)
+{
+  if(m_impl->background.exchange(background) != background)
     m_impl->wake();
 }
 
@@ -335,10 +343,13 @@ void FrameStream::onUpdate()
   if(s.activity.exchange(false))
     s.pacer.noteActivity(now);
   const present_policy::Viewers viewers = s.viewers();
-  const int                     fps     = present_policy::pacedFps(s.info.maxFps, viewers);
+  // The host's window in the background: nobody is looking, so the loop keeps to backgroundFps, a still
+  // refining included (it goes on from where it stood once the window is back)
+  const bool background = s.background.load();
+  const int  fps        = background ? std::clamp(s.info.backgroundFps, 1, s.info.idleFps) : present_policy::pacedFps(s.info.maxFps, viewers);
   const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / fps));
   // Nobody watching: keep to the cap, the host needs the machine more than a still needs to converge.
-  const bool refining = present_policy::refining(s.info.refining && s.info.refining(), viewers);
+  const bool refining = !background && present_policy::refining(s.info.refining && s.info.refining(), viewers);
   // A still's frames at full chroma and the still quality; a moving view's as the host set them
   if(s.info.still)
   {
@@ -370,7 +381,8 @@ void FrameStream::onUpdate()
     {
       now = Clock::now();
       s.pacer.noteActivity(now);
-      start  = s.pacer.startTime(now, refining);
+      // in the background a request is answered at once (its command runs this frame), as in an idle
+      start  = background ? now : s.pacer.startTime(now, refining);
       s.idle = false;
     }
   }

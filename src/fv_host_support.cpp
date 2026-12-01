@@ -774,4 +774,10 @@ fv::physics::ClothMode dforceMode(const std::string& name)
   return fv::physics::ClothMode::eSettle;
 }
 
+Json dforceHairState(const fv::physics::Cloth& d, bool available, float density)
+{
+  return {{"available", available},          {"on", d.hairDynamic()}, {"awake", d.hairAwake()}, {"stiffness", d.hairStiffness()},
+          {"damping", d.hairDamping()},      {"cling", d.hairCling()}, {"density", density},   {"strands", d.hairStrands()}};
+}
+
 }  // namespace fvhost

@@ -1137,7 +1137,7 @@ TEST(RetainedResidency, ABlasIsBuiltAgainWhenItsMeshChangesShapeFarAndNotOtherwi
   const MeshId  grid = scene.addMesh(gridMesh(8, 0.f));
   drawn(scene, "e", grid, {material(scene, "m")});
   FakeGpuBackend gpu;
-  Residency      residency(gpu);
+  Residency      residency(gpu, {.reshapeGapFrames = 4});
   residency.replace(scene);
   const std::vector<glm::vec3> rest = scene.mesh(grid)->positions;
   const auto                   edit = [&](const std::function<glm::vec3(glm::vec3)>& to) {
@@ -1164,10 +1164,57 @@ TEST(RetainedResidency, ABlasIsBuiltAgainWhenItsMeshChangesShapeFarAndNotOtherwi
   EXPECT_EQ(gpu.blas(again)->refits, 0u);
   expectClean(scene, residency, gpu);  // the new BLAS hashes the new positions
   EXPECT_EQ(edit([&](glm::vec3 p) { return fallen(p) + glm::vec3(0, 0, 0.001f * p.y); }), again);
-  // and back again: as far the other way
-  EXPECT_NE(edit([](glm::vec3 p) { return p; }), again);
+  // and back again, as far the other way, within the gap since: refitted for now (a swinging hair comes far every
+  // few frames, and a build each time cost more than the refits lose)
+  EXPECT_EQ(edit([](glm::vec3 p) { return p; }), again);
+  // then, the gap gone by, built again though nothing wrote it since: it came to rest there
+  AccelHandle later = again;
+  for(int f = 0; f < 6 && later == again; f++)
+  {
+    gpu.beginFrame();
+    residency.sync(scene);
+    later = residency.prim(0)->blas;
+  }
+  EXPECT_NE(later, again);
+  EXPECT_EQ(gpu.blas(later)->refits, 0u);
+  expectClean(scene, residency, gpu);
+  // and once only
+  gpu.beginFrame();
+  residency.sync(scene);
+  EXPECT_EQ(residency.prim(0)->blas, later);
   drain(gpu);
   EXPECT_EQ(gpu.blas(built), nullptr);  // retired
+}
+
+TEST(RetainedResidency, AShapeThatComesFarAndBackWithinTheGapIsNotBuiltAgain)
+{
+  RetainedScene scene;
+  const MeshId  grid = scene.addMesh(gridMesh(8, 0.f));
+  drawn(scene, "e", grid, {material(scene, "m")});
+  FakeGpuBackend gpu;
+  Residency      residency(gpu, {.reshapeGapFrames = 4});
+  residency.replace(scene);
+  const std::vector<glm::vec3> rest = scene.mesh(grid)->positions;
+  const auto                   edit = [&](float bend) {
+    std::vector<glm::vec3> moved = rest;
+    for(glm::vec3& p : moved)
+      p += glm::vec3(0, 0, p.x * bend);
+    scene.setMeshVertices(grid, moved, {});
+    gpu.beginFrame();
+    residency.sync(scene);
+    return residency.prim(0)->blas;
+  };
+  const AccelHandle first = edit(2.f);  // far: built again at once, the first time
+  EXPECT_NE(first, AccelHandle{});
+  // swinging back and out within the gap: refitted
+  EXPECT_EQ(edit(0.f), first);
+  EXPECT_EQ(edit(2.f), first);  // back where it was built: nothing waits
+  for(int f = 0; f < 6; f++)
+  {
+    gpu.beginFrame();
+    residency.sync(scene);
+  }
+  EXPECT_EQ(residency.prim(0)->blas, first);
 }
 
 // blasCompactStatic: a static prim's BLAS is built for compaction, and a sync after the frame that

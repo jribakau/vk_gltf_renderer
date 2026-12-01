@@ -139,6 +139,11 @@ struct ResidencyOptions
   // A mesh settles only when nothing has written it for this many frames: a clip or a drag rules it out, and a
   // pause in one wakes it again at little cost. As long as this, what would show waits for what is about to settle.
   uint64_t settleQuietFrames = 60;
+  // A mesh whose shape came far from its BLASes' (reshapedFar) has them built again, but no sooner than this many
+  // frames after the last time that did: a swinging hair (dynamic hair) or live cloth comes far every few frames, and
+  // its BLASes built and compacted again each time cost more GPU than tracing them refitted. What waits is built
+  // once its frames have gone by, written meanwhile or not, so a shape that comes to rest far traces well.
+  uint64_t reshapeGapFrames = 90;
 };
 
 // What makes two decodes the same image: the file (its path, size and write time) or the bytes or
@@ -198,6 +203,8 @@ public:
     std::vector<int32_t> prims;  // per submesh: its static prim slot, -1 while nothing draws it so
     // some of its vertices in the shape its BLASes were last built for all at once (reshapedFar)
     std::vector<glm::vec3> builtShape;
+    // the frame its BLASes were last built again for its shape (reshapeGapFrames); none yet: the first goes at once
+    std::optional<uint64_t> reshapedAt;
     // what its drawers deform with: joints (int4) and weights per vertex, and its targets' deltas
     // packed target-major; made when the first drawer needs them
     BufferHandle joints, weights, positionDeltas, normalDeltas, tangentDeltas;
@@ -270,6 +277,26 @@ public:
     uint64_t               writtenAt = 0;  // the frame its passes last ran
   };
   using DrawerKey = std::pair<EntityId, MeshId>;
+  // Dynamic hair stepped on the GPU for a drawer (RetainedScene::setHairSim, shaders/hair_sim.h.slang): its
+  // tables and state, the cage its skin poses (the targets) and the cage drawn, and the frame's clock
+  struct HairGpu
+  {
+    std::shared_ptr<const HairTables> tables;  // as uploaded
+    std::shared_ptr<const HairField>  field;
+    BufferHandle strands, points, x, prev, last, target, was, drawn, cageMap, cageAlong, cageLead, cageShare, posed, out, field1, buffers;
+    shaderio::HairBuffers layout{};  // what `buffers` holds, its addresses included
+    uint32_t              strandCount = 0, pointCount = 0, cageCount = 0;
+    bool                  start = true;  // its state starts from the targets at the next step
+    // the fixed small steps' clock: what a frame has gone on past the last small step, s
+    double   behind = 0;
+    uint64_t serial = 0;      // the last HairStep stepped
+    bool     awake  = false;  // it moved at its last step
+    uint64_t rebuiltAt = 0;   // the frame its BLASes were last built again as it moved
+    // this frame: small steps to take, the share past the last, whether it is stepped at all
+    uint32_t steps = 0;
+    float    share = 0;
+    bool     due   = false;
+  };
   // A submesh drawn: its index buffer, BLAS and bounds
   struct Prim
   {
@@ -508,7 +535,7 @@ public:
   // the deform passes the last sync ran
   struct DeformCounts
   {
-    uint32_t morphs = 0, skins = 0, displacements = 0;
+    uint32_t morphs = 0, skins = 0, displacements = 0, hairs = 0;
   };
   DeformCounts deformCounts() const { return m_deformCounts; }
   BufferHandle jointPack() const { return m_jointPack; }
@@ -669,6 +696,11 @@ private:
   static std::vector<EntityId> entitiesDrawing(const RetainedScene& scene, const std::set<MeshId>& meshes);
   void syncRows(RetainedScene& scene, const SceneChanges& changes, SyncResult& result);
   std::set<MeshId> syncVertices(RetainedScene& scene, const std::set<MeshId>& meshes, SyncResult& result);
+  // A mesh whose shape came far from its BLASes': its prims (and its drawers') marked to be built again in
+  // place of their next refit, now or, within reshapeGapFrames of the last, later. True when marked now.
+  bool reshaped(MeshId id, MeshGpu& gpu, std::vector<glm::vec3> shape);
+  // The meshes that waited out their gap: their BLASes built again now, written this sync or not
+  void rebuildReshaped(RetainedScene& scene, SyncResult& result, const std::set<MeshId>& written);
   // the refined meshes' displacements brought up to their records; returns the meshes whose
   // displacement moved, came or went (their drawers run again)
   std::set<MeshId> syncDisplacements(const RetainedScene& scene, const std::set<MeshId>& meshes);
@@ -783,7 +815,14 @@ private:
     const MeshGpu*   mesh    = nullptr;
     const DrawerGpu* posedBy = nullptr;
     BufferHandle     positions, normals, tangents;
+    // dynamic hair: its skin poses the cage into the hair's own targets, and the refinement reads the
+    // hair's cage drawn (none: as it is)
+    const HairGpu* hair = nullptr;
   };
+  // Dynamic hair: each drawer's made, uploaded and asked of this frame (before the deform passes' barrier);
+  // a hair let go of or gone retired
+  void syncHairs(RetainedScene& scene, SyncResult& result);
+  void retireHair(HairGpu& hair);
   // a chain at a time over one scratch buffer, a barrier between stages; what wrote what they read and what
   // reads the outputs are the caller's barriers
   void refineChains(std::span<const RefineRun> runs);
@@ -910,6 +949,14 @@ private:
   BufferHandle                         m_unitAxes;            // ensureUnitAxes: Y's, then X's
   uint64_t                             m_unitAxesCount = 0;
   std::set<MeshId>                     m_meshesWritten;
+  std::set<MeshId>                     m_reshapeLater;  // come far, waiting out reshapeGapFrames (rebuildReshaped)
+  std::map<DrawerKey, HairGpu>         m_hairs;         // dynamic hair, by the drawer it steps
+  // FV_HAIR_PROBE=<cage vertices>: the drawn cage's last vertex (a strand's tip) of a posed chain that large or
+  // larger read back every frame it is made, and how it moved from frame to frame logged once in a while
+  // (smoothness: frames it didn't move, its moves' spread, the jumps). 0: off
+  uint64_t                                          m_hairProbeCage = 0;
+  std::shared_ptr<std::vector<std::pair<uint64_t, glm::vec3>>> m_hairProbe;
+  void                                              reportHairProbe();
   BufferHandle                         m_prevPositionTable, m_prevWorldTable;
   std::vector<glm::mat4>               m_prevWorlds;          // by instance slot: what the table row holds
   std::set<uint32_t>                   m_dirtyPrevPrims;      // prim slots whose table row changes

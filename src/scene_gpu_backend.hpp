@@ -389,6 +389,12 @@ public:
 
   // ---------- Passes ----------
   virtual void dispatchDeform(const DeformDispatch& dispatch) = 0;
+  // Dynamic hair's compute pass `pass` (shaders/hair_sim.comp.slang) over `count` threads, what it reads and
+  // writes named by the shaderio::HairBuffers in `buffers`
+  virtual void dispatchHair(uint32_t pass, uint32_t count, BufferHandle buffers) = 0;
+  // A diagnostic: `bytes` of a buffer a compute pass just wrote, handed to `done` once the frame's work is done
+  // (a retire closure). None of the scene's work depends on it; by default nothing is read
+  virtual void readBack(BufferHandle /*src*/, uint64_t /*offset*/, uint64_t /*bytes*/, std::function<void(const std::byte*)> /*done*/) {}
   virtual void barrier(GpuBarrier barrier)                    = 0;
 
   // A textured emitter's mean linear colour over each of `triangles`, as its texture samples there

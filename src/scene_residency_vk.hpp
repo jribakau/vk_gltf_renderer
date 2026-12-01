@@ -180,6 +180,8 @@ public:
   // shaders/morph.comp.slang or skinning.comp.slang over the dispatch's ranges (the pipelines are
   // made at the first)
   void dispatchDeform(const DeformDispatch& dispatch) override;
+  void dispatchHair(uint32_t pass, uint32_t count, BufferHandle buffers) override;
+  void readBack(BufferHandle src, uint64_t offset, uint64_t bytes, std::function<void(const std::byte*)> done) override;
   void barrier(GpuBarrier barrier) override;
   // shaders/emissive_texels.comp.slang over the triangles, into a buffer the host reads once the frame
   // has completed (the pipeline is made at the first)

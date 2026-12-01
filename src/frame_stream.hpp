@@ -78,6 +78,8 @@ struct FrameStreamCreateInfo
   int refineFps{20};
   // the loop's rate once nothing has drawn and nothing has come in for half a second
   int idleFps{10};
+  // the loop's rate while the host's window is in the background (setBackground), refining included
+  int backgroundFps{1};
   // JPEG quality while `still` says so (at least; the host's quality when higher), at full chroma
   int stillQuality{95};
 
@@ -145,6 +147,11 @@ public:
   // encoded picks them up, and a converged still is re-sent once when they rise.
   void setQuality(int quality);
   void setFullChroma(bool fullChroma);
+  // The host's window is in the background (the `streamBackground` parameter): nobody is looking, so
+  // the loop keeps to backgroundFps whatever it would do otherwise, a refining still included (it goes
+  // on from where it stood once the window is back). A request still wakes it at once, so commands are
+  // answered as quickly as ever. Thread-safe; turning it off wakes the loop.
+  void setBackground(bool background);
   // The app presents the frames itself (roadmap item 1): the loop runs at maxFps with no client,
   // and frames are copied out and encoded only for a /stream client or a /frame (present_policy.hpp).
   // Thread-safe.

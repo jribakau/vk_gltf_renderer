@@ -14,6 +14,7 @@
 //
 // Not DAZ's solver. Its shape stiffnesses have no stated unit, so `kShapeScale` is a first guess.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -61,6 +62,30 @@ struct StrandOptions
   // Asked once a frame: true ends it where it is, as an edit has made it out of date.
   std::function<bool()> cancelled;
 };
+
+// The files' shape stiffnesses are per their own solver's step, in no stated unit: a pull of this share
+// of them per step leaves hair hanging with its authored bends showing. The first span takes its
+// stiffness at this many times over, so that hair leaves the scalp the way it grows before gravity has it.
+// The settle's and dynamic hair's (dynamic.hpp).
+constexpr float kShapeScale = 0.25f;
+constexpr float kRootShape  = 12.f;
+// The share of a point's correction by the next one that its velocity takes (Mueller et al.'s s_damp).
+constexpr float kFollowDamping = 0.9f;
+
+// How much further off a collider than its offset a strand's root stands for the set's Volume, cm: at
+// the root, fading to nothing at the tip (the settle's and dynamic hair's).
+float collisionLift(const StrandSet& s, size_t strand);
+// How far along a strand that lift reaches, as a share of its length: it stands the roots off the scalp
+// and fades to nothing by here, the rest keeping the file's offset alone. Faded over the whole strand
+// (1 - along²) it held long hair 2-3 cm off the shoulders: an invisible shell.
+constexpr float kLiftReach = 0.3f;
+// The gap a point `along` its strand (0 root, 1 tip) keeps off a collider: the settle's, dynamic
+// hair's and the GPU's (shaders/hair_sim.h.slang's hairGap)
+inline float collisionGap(float offset, float lift, float along)
+{
+  const float r = std::max(0.f, 1.f - along / kLiftReach);
+  return offset + lift * r * r;
+}
 
 // Every point's position after the fall (xyz per point, the same layout as `posed`). `colliders` are
 // taken at their `posed` shape.

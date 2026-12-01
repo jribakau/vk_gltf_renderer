@@ -26,6 +26,7 @@
 #include <bit>
 #include <cassert>
 #include <cstring>
+#include <fmt/format.h>
 #include <filesystem>
 #include <iterator>
 #include <limits>
@@ -151,6 +152,9 @@ Residency::Residency(GpuBackend& gpu, ResidencyOptions options)
     , m_samplerPool(poolFromOne(kSamplerPoolSize))
 {
   clear();
+#pragma warning(suppress : 4996)  // getenv: a diagnostic, read once
+  if(const char* probe = std::getenv("FV_HAIR_PROBE"); probe && *probe)
+    m_hairProbeCage = uint64_t(std::strtoull(probe, nullptr, 10));
 }
 
 Residency::~Residency()
@@ -734,7 +738,7 @@ void Residency::refineChains(std::span<const RefineRun> runs)
     if(run.posedBy)
     {
       const DrawerGpu& d = *run.posedBy;
-      cage               = take(cageCount * sizeof(glm::vec3));
+      cage               = run.hair ? BufferRange{run.hair->posed} : take(cageCount * sizeof(glm::vec3));
       // the axes turned with the pose: the skin's own normals and tangents of the rest's, its dual
       // quaternions included. A ribbon has one level, so its stencil's columns are cage vertices.
       const bool turns = t.offsets && t.levels.size() == 1 && m_unitAxes && m_unitAxesCount >= cageCount;
@@ -764,8 +768,23 @@ void Residency::refineChains(std::span<const RefineRun> runs)
       m_deformCounts.skins++;
       m_gpu.barrier(GpuBarrier::eComputeToCompute);
     }
+    // dynamic hair: its points prepared from the skinned cage, its strands stepped, its cage drawn from them
+    if(run.posedBy && run.hair)
+    {
+      const HairGpu& hair = *run.hair;
+      m_gpu.dispatchHair(0, hair.pointCount, hair.buffers);
+      m_gpu.barrier(GpuBarrier::eComputeToCompute);
+      m_gpu.dispatchHair(1, hair.strandCount, hair.buffers);
+      m_gpu.barrier(GpuBarrier::eComputeToCompute);
+      m_gpu.dispatchHair(3, hair.pointCount, hair.buffers);
+      m_gpu.barrier(GpuBarrier::eComputeToCompute);
+      m_gpu.dispatchHair(2, hair.cageCount, hair.buffers);
+      m_gpu.barrier(GpuBarrier::eComputeToCompute);
+      m_deformCounts.hairs++;
+      cage = {hair.out};
+    }
     // where the flesh has moved on from the skin, added out of place
-    if(run.posedBy && t.displacement)
+    else if(run.posedBy && t.displacement)
     {
       const BufferRange moved = take(cageCount * sizeof(glm::vec3));
       m_gpu.dispatchDeform({.kind           = DeformKind::eStencil,
@@ -777,6 +796,22 @@ void Residency::refineChains(std::span<const RefineRun> runs)
       m_deformCounts.displacements++;
       m_gpu.barrier(GpuBarrier::eComputeToCompute);
       cage = moved;
+    }
+    // the probe (m_hairProbeCage): the drawn cage's last vertex, a tip, as this frame makes it
+    if(m_hairProbeCage && run.posedBy && cageCount >= m_hairProbeCage)
+    {
+      if(!m_hairProbe)
+        m_hairProbe = std::make_shared<std::vector<std::pair<uint64_t, glm::vec3>>>();
+      m_gpu.readBack(cage.buffer, cage.offset + (cageCount - 1) * sizeof(glm::vec3), sizeof(glm::vec3),
+                     [probe = std::weak_ptr(m_hairProbe), frame = m_gpu.frame()](const std::byte* bytes) {
+                       if(const auto p = probe.lock())
+                       {
+                         glm::vec3 v;
+                         std::memcpy(&v, bytes, sizeof v);
+                         p->emplace_back(frame, v);
+                       }
+                     });
+      m_gpu.barrier(GpuBarrier::eComputeToCompute);
     }
     BufferRange level = cage;
     for(size_t i = 0; i < t.levels.size(); i++)
@@ -3083,7 +3118,9 @@ void Residency::syncDeforms(RetainedScene& scene, std::set<MeshId>& written, Syn
     const bool baseMoved = written.count(d.mesh) > 0;
     run.morph            = d.morph && (!d.ran || baseMoved || run.weights != d.lastWeights);
     // a skin over a morph reads the morph's own output, so it runs again only for what it reads
-    run.skin = d.skin && d.jointCount && (!d.ran || baseMoved || run.morph || run.pose != d.lastPose);
+    const auto hair      = m_hairs.find({d.entity, d.mesh});
+    const bool hairDue   = hair != m_hairs.end() && hair->second.due;
+    run.skin = d.skin && d.jointCount && (!d.ran || baseMoved || run.morph || run.pose != d.lastPose || hairDue);
     if(run.morph)
       morphs.push_back(&run);
     if(run.skin)
@@ -3105,7 +3142,10 @@ void Residency::syncDeforms(RetainedScene& scene, std::set<MeshId>& written, Syn
       turningCage = std::max<uint64_t>(turningCage, mesh.refine->levels.front().sourceCount);
   ensureUnitAxes(turningCage);
 
-  // this frame's weights and matrices, then the passes
+  // this frame's weights and matrices, dynamic hair's frame, then the passes
+  for(Run* run : skins)
+    if(const auto hair = m_hairs.find({run->d->entity, run->d->mesh}); hair != m_hairs.end() && hair->second.buffers)
+      m_gpu.upload(hair->second.buffers, 0, std::as_bytes(std::span(&hair->second.layout, 1)));
   for(Run* run : morphs)
     m_gpu.upload(m_weightPack, run->d->weightOffset, bytesOf(run->weights));
   for(Run* run : skins)
@@ -3177,7 +3217,13 @@ void Residency::syncDeforms(RetainedScene& scene, std::set<MeshId>& written, Syn
     const MeshGpu&   mesh = m_meshes.at(d.mesh);
     if(d.posed)
     {
-      posedRuns.push_back({.mesh = &mesh, .posedBy = &d, .positions = d.positions, .normals = d.normals, .tangents = d.tangents});
+      const auto hair = m_hairs.find({d.entity, d.mesh});
+      posedRuns.push_back({.mesh      = &mesh,
+                           .posedBy   = &d,
+                           .positions = d.positions,
+                           .normals   = d.normals,
+                           .tangents  = d.tangents,
+                           .hair      = hair != m_hairs.end() && hair->second.buffers && !mesh.refine->displacement ? &hair->second : nullptr});
       continue;
     }
     if(mesh.displacement)
@@ -3222,6 +3268,19 @@ void Residency::syncDeforms(RetainedScene& scene, std::set<MeshId>& written, Syn
   }
   m_gpu.barrier(GpuBarrier::eComputeToBuild);
 
+  // a hair stepped: what it was asked is done; one whose passes ran starts no more
+  for(const RefineRun& run : posedRuns)
+    if(run.hair)
+      if(const auto hair = m_hairs.find({run.posedBy->entity, run.posedBy->mesh}); hair != m_hairs.end())
+      {
+        fv::timing::accumulate("hair on the GPU: small steps a frame", double(hair->second.steps));
+        hair->second.start = false;
+      }
+  for(auto& [key, hair] : m_hairs)
+  {
+    hair.due   = false;
+    hair.steps = 0;
+  }
   // what ran is current; its prims' BLASes follow (the ones not built yet build in syncRows)
   bool refits = false;
   for(Run& run : runs)
@@ -3469,8 +3528,13 @@ SyncResult Residency::sync(RetainedScene& scene)
     }
     it = m_meshPrevSince.erase(it);
   }
+  // a shape that came far within its gap, its gap gone by: built again now (rebuildReshaped), written or not
+  const bool reshapeDue = std::any_of(m_reshapeLater.begin(), m_reshapeLater.end(), [&](MeshId id) {
+    const auto it = m_meshes.find(id);
+    return it == m_meshes.end() || !it->second.reshapedAt || m_gpu.frame() >= *it->second.reshapedAt + m_options.reshapeGapFrames;
+  });
   if(!fresh && changes.empty() && !emissiveSettled && !retryHeld && !motionToSettle && !staticRested && !compacting && !imagesAsked && !parkedChanged && !settleBuild && !liveAsleep && !texelsAsked
-     && m_arriving.empty())
+     && m_arriving.empty() && !reshapeDue)
     return result;
   // what follows overwrites rows, streams, BLASes and the TLAS the frames in flight may still read
   m_gpu.barrier(GpuBarrier::eFrameToWrite);
@@ -3572,6 +3636,9 @@ SyncResult Residency::sync(RetainedScene& scene)
   std::set<MeshId> reshaped = changes.meshes;
   reshaped.insert(changes.displacements.begin(), changes.displacements.end());
   reshaped.insert(changes.hd.begin(), changes.hd.end());
+  // dynamic hair: its tables and grid uploaded, this frame's step asked of it, a settled mesh woken for it
+  syncHairs(scene, result);
+  reportHairProbe();
   wakeWhatChanged(scene, reshaped);
   const DecodesLanded landed = decodeQueued(scene, fresh || changes.structure);
   result.imagesMoved         = landed.replaced;
@@ -3598,6 +3665,8 @@ SyncResult Residency::sync(RetainedScene& scene)
   if(m_gpu.takeAllocationFailed())
     m_failedMeshes.insert(written.begin(), written.end());
   syncDeforms(scene, written, result);
+  // the shapes that came far within their gap, built again once it has gone by
+  rebuildReshaped(scene, result, written);
   settlePrevPositions();
   ensureCapacity(result);
   // textures before materials before geometry (see "The sync"): the textures are written as their
@@ -4053,19 +4122,9 @@ std::set<MeshId> Residency::syncVertices(RetainedScene& scene, const std::set<Me
       refined.push_back(&gpu);
     const bool moved = gpu.positions != before;
     // come a long way from what its BLASes were built for: they are built again, static and drawn
-    // deformed alike, when their refits would come
+    // deformed alike, when their refits would come (or once the gap since the last has gone by)
     if(std::vector<glm::vec3> shape = shapeSample(*record); reshapedFar(gpu.builtShape, shape))
-    {
-      gpu.builtShape = std::move(shape);
-      for(int32_t p : gpu.prims)
-        if(p >= 0)
-          m_prims[size_t(p)]->outgrown = true;
-      for(auto& [key, d] : m_drawers)
-        if(key.second == id)
-          for(int32_t p : d.prims)
-            if(p >= 0)
-              m_prims[size_t(p)]->outgrown = true;
-    }
+      reshaped(id, gpu, std::move(shape));
     // its static prims get motion from here on: their positions are copied at the next sync
     if(std::any_of(gpu.prims.begin(), gpu.prims.end(), [](int32_t p) { return p >= 0; }))
     {
@@ -4118,6 +4177,300 @@ std::set<MeshId> Residency::syncVertices(RetainedScene& scene, const std::set<Me
     refit(p);
   m_gpu.barrier(GpuBarrier::eBuildToBuild);  // the TLAS build reads them
   return written;
+}
+
+bool Residency::reshaped(MeshId id, MeshGpu& gpu, std::vector<glm::vec3> shape)
+{
+  const uint64_t frame = m_gpu.frame();
+  if(gpu.reshapedAt && frame < *gpu.reshapedAt + m_options.reshapeGapFrames)
+  {
+    m_reshapeLater.insert(id);
+    return false;
+  }
+  m_reshapeLater.erase(id);
+  gpu.reshapedAt = frame;
+  gpu.builtShape = std::move(shape);
+  for(int32_t p : gpu.prims)
+    if(p >= 0)
+      m_prims[size_t(p)]->outgrown = true;
+  for(auto& [key, d] : m_drawers)
+    if(key.second == id)
+      for(int32_t p : d.prims)
+        if(p >= 0)
+          m_prims[size_t(p)]->outgrown = true;
+  return true;
+}
+
+void Residency::rebuildReshaped(RetainedScene& scene, SyncResult& result, const std::set<MeshId>& written)
+{
+  if(m_reshapeLater.empty())
+    return;
+  std::vector<uint32_t> builds;
+  const uint64_t        frame = m_gpu.frame();
+  for(auto it = m_reshapeLater.begin(); it != m_reshapeLater.end();)
+  {
+    const MeshId      id     = *it;
+    auto              found  = m_meshes.find(id);
+    const MeshRecord* record = scene.mesh(id);
+    if(found == m_meshes.end() || !record)
+    {
+      it = m_reshapeLater.erase(it);
+      continue;
+    }
+    MeshGpu& gpu = found->second;
+    if(gpu.reshapedAt && frame < *gpu.reshapedAt + m_options.reshapeGapFrames)
+    {
+      ++it;
+      continue;
+    }
+    it = m_reshapeLater.erase(it);
+    // a mesh written this sync was looked at there; one that has since come back near its BLASes' shape waits no more
+    if(written.count(id) || !reshapedFar(gpu.builtShape, shapeSample(*record)) || !reshaped(id, gpu, shapeSample(*record)))
+      continue;
+    // built now: what wasn't written this sync has no refit coming to do it
+    for(int32_t p : gpu.prims)
+      if(p >= 0 && m_prims[size_t(p)]->blas)
+        builds.push_back(uint32_t(p));
+    for(auto& [key, d] : m_drawers)
+      if(key.second == id)
+        for(int32_t p : d.prims)
+          if(p >= 0 && m_prims[size_t(p)]->blas)
+            builds.push_back(uint32_t(p));
+  }
+  if(builds.empty())
+    return;
+  m_gpu.barrier(GpuBarrier::eTransferToBuild);
+  for(uint32_t p : builds)
+    refit(p);  // outgrown: built again
+  m_gpu.barrier(GpuBarrier::eBuildToBuild);
+  // the TLAS is built again over the new BLASes, as after a vertex edit's
+  result.verticesWritten = true;
+  result.changed         = true;
+}
+
+namespace {
+
+// A frame's small steps of dynamic hair: as long as this, s, at most this many (a slower frame steps less far)
+constexpr double   kHairSmallStep = 1.0 / 120.0;
+constexpr uint32_t kHairMostSteps = 8;
+
+}  // namespace
+
+void Residency::reportHairProbe()
+{
+  if(!m_hairProbe || m_hairProbe->size() < 241)
+    return;
+  std::vector<std::pair<uint64_t, glm::vec3>> s;
+  s.swap(*m_hairProbe);
+  std::sort(s.begin(), s.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  // frame to frame: how far the tip went, and its acceleration a frame (|p - 2 p' + p''|: what a step that
+  // came late, twice or not at all shows as), in cm
+  std::vector<double> moves, accels;
+  uint32_t            still = 0, gaps = 0;
+  for(size_t i = 1; i < s.size(); i++)
+  {
+    if(s[i].first != s[i - 1].first + 1)
+      gaps++;
+    const double d = glm::length(s[i].second - s[i - 1].second);
+    if(d < 1e-5)
+      still++;
+    moves.push_back(d);
+    if(i >= 2)
+      accels.push_back(glm::length(s[i].second - 2.f * s[i - 1].second + s[i - 2].second));
+  }
+  const auto stats = [](std::vector<double> v) {
+    double sum = 0, sq = 0;
+    for(double x : v)
+    {
+      sum += x;
+      sq += x * x;
+    }
+    const double mean = v.empty() ? 0 : sum / double(v.size());
+    std::sort(v.begin(), v.end());
+    return std::array<double, 4>{mean, v.empty() ? 0 : std::sqrt(std::max(0.0, sq / double(v.size()) - mean * mean)), v.empty() ? 0 : v[v.size() * 99 / 100],
+                                 v.empty() ? 0 : v.back()};
+  };
+  const auto m = stats(moves), a = stats(accels);
+  fv::timing::line(fmt::format("hair probe: {} frames ({} not drawn between), tip still on {}; tip move a frame {:.3f} cm mean, {:.3f} sd, "
+                               "{:.3f} p99, {:.3f} most; its acceleration a frame {:.3f} mean, {:.3f} sd, {:.3f} p99, {:.3f} most",
+                               s.size(), gaps, still, m[0], m[1], m[2], m[3], a[0], a[1], a[2], a[3]));
+}
+
+void Residency::retireHair(HairGpu& hair)
+{
+  for(BufferHandle* b : {&hair.strands, &hair.points, &hair.x, &hair.prev, &hair.last, &hair.target, &hair.was, &hair.drawn, &hair.cageMap,
+                         &hair.cageAlong, &hair.cageLead, &hair.cageShare, &hair.posed, &hair.out, &hair.field1, &hair.buffers})
+    retireBuffer(*b);
+  hair = {};
+}
+
+void Residency::syncHairs(RetainedScene& scene, SyncResult& result)
+{
+  // let go of what the scene has dropped, or whose drawer has gone: the drawer draws its skin again
+  for(auto it = m_hairs.begin(); it != m_hairs.end();)
+  {
+    const HairSim* sim    = scene.hairSim(it->first.first, it->first.second);
+    const auto     drawer = m_drawers.find(it->first);
+    if(sim && sim->tables && drawer != m_drawers.end() && drawer->second.posed)
+    {
+      ++it;
+      continue;
+    }
+    retireHair(it->second);
+    if(drawer != m_drawers.end())
+    {
+      drawer->second.ran = false;
+      m_wakeAsked.insert(it->first.second);
+    }
+    it = m_hairs.erase(it);
+  }
+  for(const auto& [key, sim] : scene.hairSims())
+  {
+    const auto drawer = m_drawers.find(key);
+    const auto mesh   = m_meshes.find(key.second);
+    if(!sim.tables || drawer == m_drawers.end() || !drawer->second.posed || mesh == m_meshes.end() || !mesh->second.refine)
+      continue;
+    HairGpu&       hair      = m_hairs[key];
+    const uint32_t cageCount = uint32_t(mesh->second.refine->levels.front().sourceCount);
+    bool           layout    = false;
+    // its tables: buffers made for them, their state to start from the targets
+    if(hair.tables != sim.tables || hair.cageCount != cageCount)
+    {
+      const HairTables& t = *sim.tables;
+      if(t.cageMap.size() != cageCount || t.cageAlong.size() != cageCount || t.cageLead.size() != cageCount || t.cageShare.size() != cageCount)
+        continue;  // made for another cage: wait for the tables of this one
+      const std::shared_ptr<const HairField> keepField = hair.field;
+      retireHair(hair);
+      hair.tables      = sim.tables;
+      hair.strandCount = uint32_t(t.strands.size());
+      hair.pointCount  = uint32_t(t.points.size());
+      hair.cageCount   = cageCount;
+      const auto make  = [&](BufferHandle& b, uint64_t bytes, const char* name) {
+        b = m_gpu.createBuffer({.size = std::max<uint64_t>(bytes, 16), .usage = eBufferStorage, .name = name});
+      };
+      make(hair.strands, t.strands.size() * sizeof(shaderio::HairStrand), "hair strands");
+      make(hair.points, t.points.size() * sizeof(shaderio::HairPoint), "hair points");
+      for(BufferHandle* b : {&hair.x, &hair.prev, &hair.last, &hair.target, &hair.was, &hair.drawn})
+        make(*b, t.points.size() * sizeof(glm::vec4), "hair state");
+      make(hair.cageMap, t.cageMap.size() * sizeof(glm::uvec2), "hair cage map");
+      make(hair.cageAlong, t.cageAlong.size() * sizeof(float), "hair cage along");
+      make(hair.cageLead, t.cageLead.size() * sizeof(glm::uvec4), "hair cage leads");
+      make(hair.cageShare, t.cageShare.size() * sizeof(glm::vec4), "hair cage shares");
+      make(hair.posed, uint64_t(cageCount) * sizeof(glm::vec3), "hair targets");
+      make(hair.out, uint64_t(cageCount) * sizeof(glm::vec3), "hair drawn");
+      make(hair.buffers, sizeof(shaderio::HairBuffers), "hair buffers");
+      m_gpu.upload(hair.strands, 0, bytesOf(t.strands));
+      m_gpu.upload(hair.points, 0, bytesOf(t.points));
+      m_gpu.upload(hair.cageMap, 0, bytesOf(t.cageMap));
+      m_gpu.upload(hair.cageAlong, 0, bytesOf(t.cageAlong));
+      m_gpu.upload(hair.cageLead, 0, bytesOf(t.cageLead));
+      m_gpu.upload(hair.cageShare, 0, bytesOf(t.cageShare));
+      hair.start  = true;
+      hair.due    = true;
+      hair.behind = 0;
+      hair.field  = nullptr;
+      (void)keepField;
+      layout = true;
+    }
+    // the colliders' grid, when it is another
+    if(hair.field != sim.field)
+    {
+      retireBuffer(hair.field1);
+      hair.field = sim.field;
+      if(hair.field && !hair.field->distance.empty())
+      {
+        hair.field1 = m_gpu.createBuffer({.size = hair.field->distance.size() * sizeof(float), .usage = eBufferStorage, .name = "hair colliders"});
+        m_gpu.upload(hair.field1, 0, bytesOf(hair.field->distance));
+      }
+      layout = true;
+    }
+    shaderio::HairFrame frame{};
+    frame.carry0 = {1, 0, 0, 0};
+    frame.carry1 = {0, 1, 0, 0};
+    frame.carry2 = {0, 0, 1, 0};
+    // a step asked for the first time: the clock goes on by it, the figure's move carries the state
+    const HairStep& step  = sim.step;
+    const bool      fresh = step.serial != hair.serial;
+    // what wasn't asked this frame isn't stepped (a step asked and not yet run waits for its run)
+    if(!hair.due)
+      hair.steps = 0;
+    if(fresh)
+    {
+      hair.serial = step.serial;
+      if(step.awake)
+      {
+        hair.behind += std::clamp(step.seconds, 0.0, kHairSmallStep * kHairMostSteps);
+        hair.steps = uint32_t(std::min<double>(std::floor(hair.behind / kHairSmallStep), kHairMostSteps));
+        hair.behind -= hair.steps * kHairSmallStep;
+        hair.behind = std::clamp(hair.behind, 0.0, kHairSmallStep);
+        const glm::mat4& m = step.carry;
+        frame.carry0       = {m[0][0], m[1][0], m[2][0], m[3][0]};
+        frame.carry1       = {m[0][1], m[1][1], m[2][1], m[3][1]};
+        frame.carry2       = {m[0][2], m[1][2], m[2][2], m[3][2]};
+        hair.due           = true;
+        // its BLASes, refitted every frame, built again once a while as it moves (what reshapeGapFrames
+        // gives a mesh whose vertices are uploaded: nothing of the GPU's shape is read here to say how far)
+        if(m_gpu.frame() >= hair.rebuiltAt + m_options.reshapeGapFrames)
+        {
+          hair.rebuiltAt = m_gpu.frame();
+          for(int32_t p : m_drawers.find(key)->second.prims)
+            if(p >= 0)
+              m_prims[size_t(p)]->outgrown = true;
+        }
+      }
+      else if(hair.awake)
+      {
+        // come to rest: drawn once more where it stands, its BLASes built again for that shape
+        hair.due = true;
+        const auto d = m_drawers.find(key);
+        for(int32_t p : d->second.prims)
+          if(p >= 0)
+            m_prims[size_t(p)]->outgrown = true;
+      }
+      hair.awake = step.awake;
+    }
+    hair.share = float(hair.behind / kHairSmallStep);
+    (void)layout;
+    // what its passes read this frame, uploaded by syncDeforms if its drawer runs: a step asked, or (a pose,
+    // a dial ran it) none, the state drawn as it stands
+    const float h     = float(kHairSmallStep);
+    frame.gravity     = {step.gravity * (h * h), h};
+    frame.motion      = {std::pow(1.f - std::clamp(step.damping, 0.f, 1.f), h * 60.f), shaderio::kHairMostSpeed * h, std::max(step.stiffness, 0.f), float(hair.steps)};
+    frame.frame       = {hair.share, hair.start ? 1.f : 0.f, std::clamp(step.cling, 0.f, 1.f), 0.f};
+    const bool field  = hair.field && hair.field1;
+    frame.fieldOrigin = field ? glm::vec4(hair.field->origin, hair.field->cell) : glm::vec4(0, 0, 0, 1);
+    frame.fieldSize   = field ? glm::uvec4(hair.field->size, 1u) : glm::uvec4(0u);
+    const glm::mat4& from = step.fieldFrom;
+    frame.fieldFrom0      = {from[0][0], from[1][0], from[2][0], from[3][0]};
+    frame.fieldFrom1      = {from[0][1], from[1][1], from[2][1], from[3][1]};
+    frame.fieldFrom2      = {from[0][2], from[1][2], from[2][2], from[3][2]};
+    const auto at = [&](BufferHandle b) { return b ? m_gpu.bufferAddress(b) : 0; };
+    shaderio::HairBuffers& l = hair.layout;
+    l.strands   = reinterpret_cast<shaderio::HairStrand*>(at(hair.strands));
+    l.points    = reinterpret_cast<shaderio::HairPoint*>(at(hair.points));
+    l.x         = reinterpret_cast<glm::vec4*>(at(hair.x));
+    l.prev      = reinterpret_cast<glm::vec4*>(at(hair.prev));
+    l.last      = reinterpret_cast<glm::vec4*>(at(hair.last));
+    l.target    = reinterpret_cast<glm::vec4*>(at(hair.target));
+    l.was       = reinterpret_cast<glm::vec4*>(at(hair.was));
+    l.drawn     = reinterpret_cast<glm::vec4*>(at(hair.drawn));
+    l.cageMap   = reinterpret_cast<glm::uvec2*>(at(hair.cageMap));
+    l.cageAlong = reinterpret_cast<float*>(at(hair.cageAlong));
+    l.cageLead  = reinterpret_cast<glm::uvec4*>(at(hair.cageLead));
+    l.cageShare = reinterpret_cast<glm::vec4*>(at(hair.cageShare));
+    l.unused    = nullptr;
+    l.posed     = reinterpret_cast<glm::vec3*>(at(hair.posed));
+    l.out       = reinterpret_cast<glm::vec3*>(at(hair.out));
+    l.field     = reinterpret_cast<float*>(at(hair.field1));
+    l.counts    = {hair.strandCount, hair.pointCount, hair.cageCount, 0u};
+    l.step      = frame;
+    // its mesh drawn again this frame, woken first if memory settled it
+    if(hair.due)
+    {
+      m_wakeAsked.insert(key.second);
+      result.changed = true;
+    }
+  }
 }
 
 void Residency::ensureCapacity(SyncResult& result)
@@ -4966,6 +5319,17 @@ MemoryLedger Residency::ledger() const
   for(const MemoryLedger::Mesh& m : out.meshes)
     out.total += m.bytes;
   out.total.working += bytes(m_chainScratch) + bytes(m_unitAxes);
+  // dynamic hair: its tables, state and cages, with the mesh it draws
+  for(const auto& [key, hair] : m_hairs)
+  {
+    uint64_t held = 0;
+    for(BufferHandle b : {hair.strands, hair.points, hair.x, hair.prev, hair.last, hair.target, hair.was, hair.drawn, hair.cageMap, hair.cageAlong,
+                          hair.cageLead, hair.cageShare, hair.posed, hair.out, hair.field1, hair.buffers})
+      held += bytes(b);
+    if(const auto entry = entryOf.find(key.second); entry != entryOf.end())
+      out.meshes[entry->second].bytes.working += held;
+    out.total.working += held;
+  }
   for(const auto& [key, mm] : m_micromaps)
     out.total.bvh += m_gpu.accelBytes(mm.accel);
   for(const auto& [key, decoded] : m_decoded)

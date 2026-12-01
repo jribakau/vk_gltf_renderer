@@ -203,6 +203,15 @@ public:
   // Everything alive on the fake device, retired or not: buffers, images and acceleration structures
   uint64_t    liveBytes() const;
   void        dispatchDeform(const DeformDispatch& dispatch) override;
+  // shaders/hair_sim.h.slang's passes run as C++ over the buffers' bytes, the addresses in the HairBuffers
+  // taken back to them, and recorded
+  struct HairPass
+  {
+    uint32_t     pass = 0, count = 0;
+    BufferHandle buffers;
+  };
+  void                         dispatchHair(uint32_t pass, uint32_t count, BufferHandle buffers) override;
+  const std::vector<HairPass>& hairPasses() const { return m_hairPasses; }
   void        barrier(GpuBarrier barrier) override;
   // The means over the shader's own points of a pattern the image's name gives: "half", lit (white)
   // where U's fraction is at least 0.5 and black elsewhere; "mean=<v>" grey v; else white. Taken once
@@ -277,6 +286,7 @@ private:
 
   uint32_t m_framesInFlight;
   uint64_t m_frame         = 0;
+  std::vector<HairPass> m_hairPasses;
   struct TexelJob
   {
     TexelAverages         averages;

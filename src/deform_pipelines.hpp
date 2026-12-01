@@ -27,8 +27,8 @@ namespace nvvkgltf {
 // all buffer addresses are passed via BDA pointers.
 struct DeformPipelines
 {
-  VkPipeline       skin{}, morph{}, stencil{}, normals{}, tangents{};
-  VkPipelineLayout skinLayout{}, morphLayout{}, stencilLayout{}, normalsLayout{}, tangentsLayout{};
+  VkPipeline       skin{}, morph{}, stencil{}, normals{}, tangents{}, hair{};
+  VkPipelineLayout skinLayout{}, morphLayout{}, stencilLayout{}, normalsLayout{}, tangentsLayout{}, hairLayout{};
   void             create(VkDevice device);
   void             destroy(VkDevice device);
 };

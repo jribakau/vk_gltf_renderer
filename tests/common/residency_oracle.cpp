@@ -529,11 +529,14 @@ std::vector<std::string> checkResidency(RetainedScene& scene, const Residency& r
             c = 4, j = jointsNow.size();
           }
       const Deformed want = deformedNow(scene, prim->drawer, *record, ran, bool(refined));
-      if(!sameBytes(gpu.bytesAt(gpu.bufferAddress(drawer->positions), want.positions.size() * sizeof(glm::vec3)),
+      // dynamic hair draws what its passes make of the posed cage (test_retained_deform checks it), not the skin
+      if(scene.hairSim(prim->drawer, prim->mesh))
+        ;
+      else if(!sameBytes(gpu.bytesAt(gpu.bufferAddress(drawer->positions), want.positions.size() * sizeof(glm::vec3)),
                     want.positions.data(), want.positions.size()))
         out.push_back(at("I22", p) + "its drawer's positions are not its mesh deformed as the entity draws it now");
       // the normals and tangents packed, read back as the shaders read them
-      if(drawer->normals)
+      if(drawer->normals && !scene.hairSim(prim->drawer, prim->mesh))
         if(const std::vector<glm::vec3> got = streamNormals(gpu.bytesAt(gpu.bufferAddress(drawer->normals), want.normals.size() * 4));
            !sameBytes(std::as_bytes(std::span(got)), want.normals.data(), want.normals.size()))
           out.push_back(at("I22", p) + "its drawer's normals are not its mesh deformed as the entity draws it now");

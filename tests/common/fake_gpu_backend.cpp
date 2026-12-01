@@ -29,6 +29,7 @@
 
 #include "nvshaders/functions.h.slang"
 #include "shaders/unit_vector_pack.h.slang"
+#include "shaders/hair_sim.h.slang"
 #include "skin_reference.hpp"
 
 #include <array>
@@ -705,6 +706,56 @@ struct TangentSpan
 
 // Runs the pass on the shadow bytes as the shader would: shaders/morph.comp.slang and
 // skinning.comp.slang, element for element
+void FakeGpuBackend::dispatchHair(uint32_t pass, uint32_t count, BufferHandle buffers)
+{
+  m_hairPasses.push_back({pass, count, buffers});
+  auto b = m_buffers.find(buffers.value);
+  if(b == m_buffers.end() || b->second.bytes.size() < sizeof(shaderio::HairBuffers))
+    return;
+  shaderio::HairBuffers hb;
+  std::memcpy(&hb, b->second.bytes.data(), sizeof hb);
+  // each address back to the bytes it names
+  const auto host = [&](auto*& p) {
+    const uint64_t a = reinterpret_cast<uint64_t>(p);
+    p                = nullptr;
+    if(!a)
+      return;
+    for(auto& [handle, buffer] : m_buffers)
+      if(a >= buffer.address && a < buffer.address + buffer.bytes.size())
+      {
+        p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(buffer.bytes.data() + (a - buffer.address));
+        return;
+      }
+  };
+  host(hb.strands);
+  host(hb.points);
+  host(hb.x);
+  host(hb.prev);
+  host(hb.last);
+  host(hb.target);
+  host(hb.was);
+  host(hb.drawn);
+  host(hb.cageMap);
+  host(hb.cageAlong);
+  host(hb.cageLead);
+  host(hb.cageShare);
+  host(hb.unused);
+  host(hb.posed);
+  host(hb.out);
+  host(hb.field);
+  if(!hb.strands || !hb.points || !hb.x || !hb.posed || !hb.out)
+    return;
+  for(uint32_t i = 0; i < count; i++)
+    if(pass == 0)
+      shaderio::hairPreparePoint(&hb, i);
+    else if(pass == 1)
+      shaderio::hairStepStrand(&hb, i);
+    else if(pass == 3)
+      shaderio::hairDrawPoint(&hb, i);
+    else
+      hb.out[i] = shaderio::hairFollowVertex(&hb, i);
+}
+
 void FakeGpuBackend::dispatchDeform(const DeformDispatch& d)
 {
   for(const BufferRange* r : {&d.basePositions, &d.baseNormals, &d.baseTangents, &d.outPositions, &d.outNormals, &d.outTangents, &d.positionDeltas,

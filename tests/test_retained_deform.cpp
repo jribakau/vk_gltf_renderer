@@ -1559,3 +1559,96 @@ TEST(RetainedDeform, AWokenRefinedMeshMakesItsBaseFromItsCage)
   EXPECT_FALSE(residency.isSettled(rig.mesh));
   EXPECT_EQ(readBack<glm::vec3>(gpu, residency.meshGpu(rig.mesh)->positions), base);
 }
+
+namespace {
+
+// The ribbon's three cage points as one strand of dynamic hair, every point simulated (scene_hair.hpp)
+std::shared_ptr<const HairTables> ribbonHair()
+{
+  auto                 t = std::make_shared<HairTables>();
+  shaderio::HairStrand s{};
+  s.span    = {0u, 3u, 0u, 0u};
+  s.leads   = {-1, -1, -1, 0};
+  s.weights = {0.f, 0.f, 0.f, 1.f};
+  t->strands.push_back(s);
+  const float along[]  = {0.f, 0.5f, 1.f};
+  const float length[] = {0.f, 1.f, std::sqrt(2.f)};
+  for(uint32_t v = 0; v < 3; v++)
+  {
+    t->points.push_back({glm::uvec4(v, v, 0u, 0u), glm::vec4(along[v], length[v], 0.f, 0.f)});
+    t->cageMap.push_back({0u, v});
+    t->cageAlong.push_back(along[v]);
+    t->cageLead.push_back({HAIR_NONE, HAIR_NONE, HAIR_NONE, std::min(v, 1u)});
+    t->cageShare.push_back(glm::vec4(0.f));
+  }
+  return t;
+}
+
+}  // namespace
+
+// Dynamic hair on the GPU: stepped between the cage's skin and its refinement while it moves, drawn from the
+// cage it makes; at rest nothing runs, and dropped, the skin draws the ribbon again
+TEST(RetainedDeform, DynamicHairIsSteppedInTheDeformChainAndDrawnFromItsCage)
+{
+  RibbonRig      rig;
+  FakeGpuBackend gpu;
+  Residency      residency(gpu);
+  residency.replace(rig.scene);
+  const Residency::DrawerGpu* d = residency.drawer(rig.body, rig.mesh);
+  ASSERT_NE(d, nullptr);
+  const std::vector<glm::vec3> cage = rig.scene.mesh(rig.mesh)->cage;
+  HairSim                      sim;
+  sim.tables = ribbonHair();
+  sim.step   = {.seconds = 1.0 / 60.0, .gravity = {0.f, 0.f, 0.f}, .awake = true, .serial = 1};
+  const auto step = [&](uint64_t serial, bool awake) {
+    sim.step.serial = serial;
+    sim.step.awake  = awake;
+    rig.scene.setHairSim(rig.body, rig.mesh, sim);
+    gpu.beginFrame();
+    residency.sync(rig.scene);
+  };
+  step(1, true);
+  // its four passes, in order, over its points, its strand, its points and its cage
+  ASSERT_EQ(gpu.hairPasses().size(), 4u);
+  EXPECT_EQ(gpu.hairPasses()[0].pass, 0u);
+  EXPECT_EQ(gpu.hairPasses()[0].count, 3u);
+  EXPECT_EQ(gpu.hairPasses()[1].pass, 1u);
+  EXPECT_EQ(gpu.hairPasses()[1].count, 1u);
+  EXPECT_EQ(gpu.hairPasses()[2].pass, 3u);
+  EXPECT_EQ(gpu.hairPasses()[2].count, 3u);
+  EXPECT_EQ(gpu.hairPasses()[3].pass, 2u);
+  EXPECT_EQ(gpu.hairPasses()[3].count, 3u);
+  // starting on its shape, drawn as the skin would
+  std::vector<glm::vec3> drawn = readBack<glm::vec3>(gpu, d->positions);
+  for(size_t v = 0; v < cage.size(); v++)
+    EXPECT_LT(glm::distance(drawn[v], cage[v] + kRibbonWidth), 1e-5f) << v;
+  expectClean(rig.scene, residency, gpu, "started: ");
+
+  // the bone moves a centimetre along x in a frame: the root goes with it, the tip trails
+  Transform t;
+  t.translation = {1, 0, 0};
+  rig.scene.setLocal(rig.bone, t);
+  step(2, true);
+  drawn = readBack<glm::vec3>(gpu, d->positions);
+  EXPECT_LT(glm::distance(drawn[0], cage[0] + kRibbonWidth + t.translation), 1e-4f);
+  EXPECT_LT(drawn[2].x, cage[2].x + kRibbonWidth.x + t.translation.x - 0.05f);
+  expectClean(rig.scene, residency, gpu, "moved: ");
+
+  // come to rest: drawn once more, then nothing runs
+  const size_t passes = gpu.hairPasses().size();
+  step(3, false);
+  EXPECT_EQ(gpu.hairPasses().size(), passes + 4);
+  gpu.beginFrame();
+  residency.sync(rig.scene);
+  EXPECT_EQ(gpu.hairPasses().size(), passes + 4);
+
+  // dropped: the skin draws it again, rigidly with the bone
+  rig.scene.setHairSim(rig.body, rig.mesh, std::nullopt);
+  gpu.beginFrame();
+  residency.sync(rig.scene);
+  EXPECT_EQ(gpu.hairPasses().size(), passes + 4);
+  drawn = readBack<glm::vec3>(gpu, d->positions);
+  for(size_t v = 0; v < cage.size(); v++)
+    EXPECT_LT(glm::distance(drawn[v], cage[v] + kRibbonWidth + t.translation), 1e-5f) << v;
+  expectClean(rig.scene, residency, gpu, "dropped: ");
+}

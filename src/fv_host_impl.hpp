@@ -192,6 +192,10 @@ struct FigureAnimation
   std::chrono::steady_clock::time_point posePublished{};
 };
 
+// Dynamic hair's drawn strands at first, and the fewest it may be (as wide as it then has to be, a strand
+// reads as a card)
+constexpr float kHairDensity = 0.5f, kLeastHairDensity = 0.1f;
+
 // A loaded figure and what the renderer made of it. Lives on the application thread.
 struct Loaded
 {
@@ -200,6 +204,25 @@ struct Loaded
   // drapes the worn dynamic surfaces (it works on `fig`, so it goes first); null without a body
   std::unique_ptr<fv::physics::Cloth> dforce;
   int                                 dforceVersion = -1;
+  // whether the topic last said it wears a strand hair dynamic hair can move (Cloth::hasStrandHair)
+  bool                                dforceStrands = false;
+  // Dynamic hair's drawn strands: the share of a strand hair's strands drawn while it is on (each wider, so
+  // they cover about as much; fv::WearQuality::strandKeep), and whether a change asked for is still to make
+  float hairDensity        = kHairDensity;
+  bool  hairDensityPending = false;
+  // Dynamic hair on the GPU as last handed to the retained scene (feedHairs): by the figure's mesh, the
+  // tables and grid it came as and the scene's copies of them, the step's count, and where it went
+  struct FedHair
+  {
+    std::shared_ptr<const fv::physics::hair::GpuTables> tablesFrom;
+    std::shared_ptr<const rs::HairTables>               tables;
+    std::shared_ptr<const fv::physics::hair::GpuField>  fieldFrom;
+    std::shared_ptr<const rs::HairField>                field;
+    uint64_t                                            serial = 0;
+    rs::EntityId                                        entity;
+    rs::MeshId                                          mesh;
+  };
+  std::map<int, FedHair> fedHairs;
   // keeps the worn conforming meshes out of the posed body (figure/wardrobe/collider.hpp); null without a body
   std::unique_ptr<fv::wardrobe::Collider> collider;
   int                                     collisionVersion = -1;
@@ -747,6 +770,10 @@ const fv::WornItem* wornItem(const fv::Figure& fig, int id);
 // A dForce mode by its name; "gpu" needs the build to have the GPU solver.
 fv::physics::ClothMode dforceMode(const std::string& name);
 
+// Dynamic hair as the dforce topic, the journal and a scene file say it: {on, stiffness, damping, density,
+// strands}, and `available` (the figure wears a strand hair for it) for the topic.
+Json dforceHairState(const fv::physics::Cloth& d, bool available, float density);
+
 // A plant a backdrop kit lists (fv_host_backdrop.cpp): its role, its file under the kit's folder, and
 // the most triangles a variant of it may have (0: any)
 struct KitPlant
@@ -963,6 +990,12 @@ struct FvHost::Impl
   void watchSystemMemory();
   // Worn items' detail following GPU memory: what could move, told to the renderer, and a step of it asked for
   void offerItemDetail();
+  // Dynamic hair's drawn strands: while it is on, a figure's strand hair is made again at its density (one item
+  // at a time on the loaders, as a step of detail is), lower at once, higher when asked (hairDensityPending)
+  void keepHairDensity();
+  // Dynamic hair on the GPU: what the figure's Cloth asks this frame (Cloth::gpuHairs), into the retained
+  // scene (RetainedScene::setHairSim), and what it no longer asks dropped
+  void feedHairs(Loaded& f);
   void stepItemDetail(uint64_t item, bool up);
   struct DetailItem
   {

@@ -736,6 +736,17 @@ Json FvHost::Impl::sceneState(const Json& args)
                           prop->figure->dforce->mode() == fv::physics::ClothMode::eLiveGpu ? "gpu" :
                                                                                        "settle";
     state["dforceLight"] = prop->figure->dforce->light();
+    // only once it has been on or set: a file from before it, or with it never touched, has none
+    const fv::physics::Cloth& d = *prop->figure->dforce;
+    if(d.hairDynamic() || d.hairStiffness() != fv::physics::hair::DynamicOptions{}.stiffness || d.hairDamping() != fv::physics::hair::DynamicOptions{}.damping
+       || d.hairCling() != fv::physics::hair::DynamicOptions{}.cling
+       || prop->figure->hairDensity != kHairDensity || d.hairStrands() != fv::physics::hair::kMostSimulated)
+    {
+      Json hair = dforceHairState(d, true, prop->figure->hairDensity);
+      hair.erase("available");
+      hair.erase("awake");
+      state["dforceHair"] = std::move(hair);
+    }
   }
   return state;
 }
@@ -1195,6 +1206,21 @@ Json FvHost::Impl::sceneRestore(const Json& args)
       target->dforce->setEnabled(args["dforce"].get<bool>());
       if(target->collider)
         target->collider->poke();
+    }
+    // dynamic hair after dForce, which it moves under; a file without it has it off
+    if(target->dforce)
+    {
+      const Json hair = args.value("dforceHair", Json());
+      if(hair.is_object())
+      {
+        target->dforce->setHairMotion(hair.value("stiffness", fv::physics::hair::DynamicOptions{}.stiffness),
+                                      hair.value("damping", fv::physics::hair::DynamicOptions{}.damping));
+        target->dforce->setHairCling(hair.value("cling", fv::physics::hair::DynamicOptions{}.cling));
+        target->dforce->setHairStrands(size_t(std::max(0.0, hair.value("strands", double(fv::physics::hair::kMostSimulated)))));
+        target->hairDensity        = std::clamp(hair.value("density", kHairDensity), kLeastHairDensity, 1.f);
+        target->hairDensityPending = true;
+      }
+      target->dforce->setHairDynamic(hair.is_object() && hair.value("on", false));
     }
   };
   auto finish = [this, target, jobId, problemList, wearProblems] {

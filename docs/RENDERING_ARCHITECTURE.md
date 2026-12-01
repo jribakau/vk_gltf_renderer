@@ -85,7 +85,11 @@ packed joint matrices, normal matrices and morph weights of every drawer.
 frame's command buffer in batches whose scratch is bounded (`blasScratchBudgetMB`); refit when its
 vertices are written (a dial, a skin or morph pass); built again when a stream it reads had to be
 replaced, or after `blasRefitsBeforeRebuild` refits (0, off, by default: a 45° arm swing traced
-no slower refit-only); and retired with its prim after the last instance lets go of it, its memory
+no slower refit-only), or when its mesh's shape has come far from the one it was built for (`reshapedFar`:
+a hair falling as it settles), but no sooner than `ResidencyOptions::reshapeGapFrames` after the last
+time that built it (a swinging dynamic hair came far every few frames, and its 140 MB BLAS built and
+compacted five times a second cost more than tracing it refitted); what waits is built once the gap has
+gone by, written meanwhile or not (`rebuildReshaped`); and retired with its prim after the last instance lets go of it, its memory
 freed a frame cycle later (`GpuBackend::retire`). A static prim (drawn from its mesh's own streams)
 is built for compaction (`blasCompactStatic`, on): the build writes its compacted size to a query,
 and once that frame has retired the next sync records the compacted copy, puts it in the TLAS and
@@ -112,7 +116,8 @@ that traces, or with no frame traced when the still is complete, `PathTracer::ta
 sync after that lets the edit through. With the optimal shader on, the full build, every feature
 compiled in, draws while the scene's variant builds, `PathTracer::chooseOptimalStandIn`, so an edit is
 held only where that build isn't at hand); the images those need, decoded in one batch; vertex edits uploaded and their
-BLASes refit; the deform passes; capacity grown; material rows and spans; the
+BLASes refit; dynamic hair's tables, grid and step (`syncHairs`); the deform passes (a hair's three compute
+passes between its cage's skin and its refinement, `refineChains`); capacity grown; material rows and spans; the
 render-node and prim rows and the TLAS (always built again, never updated); the motion tables; IES profiles, the materials' water
 (`scene_water.*`), lights and the emissive table; the scene descriptor; then a transfer-to-shader
 barrier. Everything a sync frees goes
