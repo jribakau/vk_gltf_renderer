@@ -1,5 +1,5 @@
 #####################################################################################
-# vk_gltf_renderer — Vulkan glTF path tracer
+# vk_gltf_renderer — Vulkan glTF ray tracing renderer (path tracer + rasterizer)
 #####################################################################################
 
 cmake_minimum_required(VERSION 3.22...3.31)
@@ -64,6 +64,7 @@ option(USE_DRACO              "Enable Draco mesh compression when importing glTF
 option(FV_PHYSICS_GPU         "Build the GPU cloth solver (src/fv_physics_gpu, shaders/physics_cloth)."         ON)
 option(USE_DEFAULT_SCENE      "Load a bundled default scene at startup."                              OFF)
 option(BUILD_TESTING          "Build unit tests and benchmarks (GoogleTest + Google Benchmark)."      OFF)
+option(USE_SOFTWARE_VULKAN    "Run on software Vulkan (Mesa's lavapipe), for CI and headless checks, see below." OFF)
 
 # ---- nvpro_core2 module toggles ----------------------------------------------------
 # These are read by nvpro_core2 during its own configure. We disable modules we
@@ -368,6 +369,11 @@ file(GLOB SHADER_H_FILES CONFIGURE_DEPENDS "shaders/*.h" "shaders/*.h.slang")
 set(SHADER_SHARED_SLANG_FILES
   ${NVSHADERS_DIR}/nvshaders/tonemapper.slang
   ${NVSHADERS_DIR}/nvshaders/sky_physical.slang
+  ${NVSHADERS_DIR}/nvshaders/hdr_prefilter_diffuse.slang
+  ${NVSHADERS_DIR}/nvshaders/hdr_prefilter_glossy.slang
+  ${NVSHADERS_DIR}/nvshaders/hdr_dome.slang
+  ${NVSHADERS_DIR}/nvshaders/hdr_integrate_brdf.slang
+  ${NVSHADERS_DIR}/nvshaders/hdr_charlie_brdf_lut.slang
   # Environment-image consumer, driven by HdrIbl::updateFromGpuImage: writes the sampling PDF into
   # the baked image's alpha. The bake that feeds it is ours (shaders/env_bake.slang), picked up by
   # the glob above.
@@ -383,7 +389,7 @@ set(SHADER_CAPABILITIES
   spvGroupNonUniformArithmetic   # arithmetic across subgroups
   spvGroupNonUniform             # subgroup ops (required for wave operations)
   nonuniformqualifier            # NonUniformResourceIndex on the bindless texture/sampler arrays
-  spvRayQueryKHR                 # the path tracer's ray queries
+  spvRayQueryKHR                 # the raster's traced shadows, and the path tracer's ray queries
 )
 
 # Probe DLSS backend availability here (before compile_slang) so the
@@ -433,6 +439,7 @@ if(TARGET nvpro2::nvaftermath)
 endif()
 
 # Shader gates:
+#   HAS_DLSS_MOTION  : makes gltf_raster.slang emit SV_TARGET2 motion vectors for DLAA.
 #   USE_GUIDE_SHADER : enables the path tracer's per-bounce guide buffers
 #                      (albedo + normalRoughness) consumed by DLSS-RR, on moving frames and the still.
 #   USE_DLSS_SHADER  : DLSS-only path (drops per-frame MS loop to relieve register
@@ -443,7 +450,10 @@ endif()
 # the registers held, member defaults and all (the water's reflection guide, 2026-11-13)
 set(SHADER_EXTRA_FLAGS "-I${NVSHADERS_DIR}" -warnings-as-errors 41035)
 if(DLSS_AVAILABLE)
-  list(APPEND SHADER_EXTRA_FLAGS "-DUSE_GUIDE_SHADER=1")
+  list(APPEND SHADER_EXTRA_FLAGS "-DUSE_GUIDE_SHADER=1" "-DHAS_DLSS_MOTION=1")
+endif()
+if(USE_SOFTWARE_VULKAN)
+  list(APPEND SHADER_EXTRA_FLAGS "-DRASTER_BARYCENTRICS_FROM_POSITION=1")
 endif()
 
 # Compile all shaders to embedded headers (.h). Uncomment SPVS_VAR for .spv output.
@@ -534,6 +544,14 @@ endif()
 #####################################################################################
 # Third-party deps (Draco, RapidJSON, WebP).
 #####################################################################################
+# Software Vulkan drivers (Mesa's lavapipe) ray trace but lack fragment shader barycentrics,
+# which only the rasterizer's fragment shaders read (gltf_raster.slang). This build asks for them as
+# optional and has those shaders work them out (RASTER_BARYCENTRICS_FROM_POSITION, above). For headless
+# checks in CI, never for a build people use.
+if(USE_SOFTWARE_VULKAN)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_SOFTWARE_VULKAN)
+endif()
+
 if(USE_DRACO)
   include(cmake/draco.cmake)
   download_draco()
@@ -704,6 +722,7 @@ _summary_section("Feature toggles")
 _summary_feature("USE_DLSS"           ${USE_DLSS}           ${DLSS_AVAILABLE})
 _summary_feature("USE_DLSSNR"         ${USE_DLSSNR}         ${DLSSNR_AVAILABLE})
 _summary_bool("USE_DRACO"            ${USE_DRACO})
+_summary_bool("USE_SOFTWARE_VULKAN"  ${USE_SOFTWARE_VULKAN})
 _summary_bool("USE_DEFAULT_SCENE"    ${USE_DEFAULT_SCENE})
 _summary_bool("BUILD_TESTING"        ${BUILD_TESTING})
 

@@ -7,6 +7,7 @@
 // which that fit leaves on the push's 1.5 mm off the scalp, are moved.
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 

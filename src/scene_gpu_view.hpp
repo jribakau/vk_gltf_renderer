@@ -21,8 +21,8 @@
 
 //
 // What the renderers read of the scene on the GPU (docs: daz-viewer docs/retained-scene-plan.md,
-// "Coexistence"): the path tracer, the silhouette, the pickers and the frame's ground fit read
-// this; RetainedSceneVk stands behind it.
+// "Coexistence"): the path tracer, the rasterizer, the silhouette, the pickers and the frame's
+// shadow and ground fit read this; RetainedSceneVk stands behind it.
 //
 // Per-slot side tables: every GPU array indexed by a render node, render primitive or material
 // slot. A new one belongs here, so the retained residency layer sizes, grows, fills and retires it
@@ -55,6 +55,30 @@
 class SceneGpuView
 {
 public:
+  // The raster draw lists, by how the material draws
+  enum class DrawList
+  {
+    eSolid,
+    eSolidDoubleSided,
+    eBlend,
+    eAll,
+  };
+
+  // What one render node draws. The offsets are 0 while every stream has its own buffer; a draw
+  // binds them all the same, so sub-allocated streams change no raster code.
+  struct DrawRecord
+  {
+    VkBuffer     vertexBuffer = VK_NULL_HANDLE;  // positions
+    VkDeviceSize vertexOffset = 0;
+    VkBuffer     indexBuffer  = VK_NULL_HANDLE;  // uint32
+    VkDeviceSize indexOffset  = 0;
+    uint32_t     indexCount   = 0;
+    int32_t      materialID   = -1;
+    int32_t      renderPrimID = -1;
+    bool         visible      = false;  // the camera sees it
+    bool         castsShadow  = false;  // the shadow map holds it (one off camera still casts)
+  };
+
   // A light as the shadow fit picks one
   struct LightInfo
   {
@@ -81,6 +105,18 @@ public:
   virtual VkAccelerationStructureKHR tlas() const = 0;
   // Render node ids are below this; 0 without a scene
   virtual uint32_t renderNodeCapacity() const = 0;
+
+  // The render nodes of a raster list, holes left out; its membership changes with drawListsRevision()
+  virtual const std::vector<uint32_t>& drawList(DrawList list) const = 0;
+  virtual uint64_t                     drawListsRevision() const     = 0;
+  // Bumped when a world matrix, a visibility or a stream's buffer may have changed
+  virtual uint64_t   transformsRevision() const            = 0;
+  virtual DrawRecord drawRecord(uint32_t renderNode) const = 0;
+  // A render node's primitive centre in world space, for sorting blended draws; none for an id
+  // that names no primitive
+  virtual std::optional<glm::vec3> worldCentre(uint32_t renderNode) const = 0;
+  // Whether a surface drawn transmits, so the raster captures the opaque image for it to refract
+  virtual bool hasTransmission() const = 0;
 
   // Material features
   virtual bool hasOpacityMicromaps() const  = 0;
@@ -110,9 +146,18 @@ public:
   VkDeviceAddress              sceneDesc() const override { return 0; }
   VkAccelerationStructureKHR   tlas() const override { return VK_NULL_HANDLE; }
   uint32_t                     renderNodeCapacity() const override { return 0; }
+  const std::vector<uint32_t>& drawList(DrawList) const override { return m_noDraws; }
+  uint64_t                     drawListsRevision() const override { return 0; }
+  uint64_t                     transformsRevision() const override { return 0; }
+  DrawRecord                   drawRecord(uint32_t) const override { return {}; }
+  std::optional<glm::vec3>     worldCentre(uint32_t) const override { return std::nullopt; }
+  bool                         hasTransmission() const override { return false; }
   bool                         hasOpacityMicromaps() const override { return false; }
   bool                         variantMayBuildOffFrame() const override { return false; }
   std::vector<LightInfo>       lights() const override { return {}; }
   nvutils::Bbox                bounds() const override { return {}; }
   MemoryStats                  memoryStats() const override { return {}; }
+
+private:
+  std::vector<uint32_t> m_noDraws;
 };

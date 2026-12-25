@@ -27,8 +27,10 @@
 // ray. It is why distant hills go pale and blue while near ones do not, and it is the one thing a
 // baked lat-long can never supply, because it depends on how far away the surface is.
 //
-// The caller declares the LUT bindings at its own set index and passes them in, as the Bruneton
-// port does everywhere else.
+// Both render paths include this header and call the same function on the same inputs, so the
+// rasterizer's haze and the path tracer's cannot drift. Each declares the LUT bindings at its own
+// set index and passes them in -- a shared header cannot fix a set number that differs between two
+// pipelines, and passing the samplers is what the Bruneton port already does everywhere else.
 //
 // Physical sky only. The other environments do not model air: a gradient is a painting, a loaded
 // HDR already has whatever haze the photographer stood in, and inventing an atmosphere for either
@@ -491,6 +493,24 @@ AerialMarch evalAerialPerspective(float3                  worldPos,
   march.sunEstimate *= toScene;
   march.glow *= toScene;
   return march;
+}
+
+// The rasterizer's form: it traces no scene visibility here, so the sun lights the whole segment.
+//
+//     seen = surfaceRadiance * transmittance + inScatter
+float3 applyAerialPerspective(float3                  surfaceRadiance,
+                              float3                  worldPos,
+                              float3                  cameraPos,
+                              SceneFrameInfo*         frameInfo,
+                              SkyAtmosphereParameters atmosphere,
+                              Sampler2D<float3>       transmittanceTexture,
+                              Sampler3D<float4>       scatteringTexture,
+                              Sampler3D<float4>       singleMieScatteringTexture,
+                              Sampler2D<float3>       irradianceTexture)
+{
+  const AerialMarch march = evalAerialPerspective(worldPos, cameraPos, frameInfo, atmosphere, transmittanceTexture, scatteringTexture,
+                                                  singleMieScatteringTexture, irradianceTexture, float2(0.5F));
+  return surfaceRadiance * march.transmittance + march.inScatter;
 }
 
 #endif  // AERIAL_PERSPECTIVE_H

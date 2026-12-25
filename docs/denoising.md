@@ -266,9 +266,10 @@ added. The live buffer is not swapped for a second one: the BLAS refit reuses bu
 the fixed vertex address, and the shaders read positions through the scene description's vertex
 pointers.
 
-A dolly or orbit of a posed figure is camera motion and was already correct. The rasterizer lacks
-this and also lacks the instance vectors the path tracer has: `vertexMain` in
-`shaders/gltf_raster.slang` multiplies the current position by `prevMVP`.
+A dolly or orbit of a posed figure is camera motion and was already correct. The rasterizer's
+Super Resolution reads the same two tables: `vertexMain` in `shaders/gltf_raster.slang` projects the
+vertex as it was last drawn, by its previous position and its instance's previous transform. Its
+background has no vectors yet: a pixel no surface covers is given no motion, even as the camera turns.
 
 **Water whose waves travel** (a backdrop's wind: `SceneFrameInfo::waterTime`) moves nothing, but
 what it shows goes with its waves, and with no motion RR averages them away: windy water came out

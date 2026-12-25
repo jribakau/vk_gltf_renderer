@@ -131,7 +131,12 @@ public:
   };
 
   ClothGpu(nvvk::ResourceAllocator* alloc, nvapp::Application* app, std::vector<fv::physics::cloth::Surface> meshes, const fv::physics::cloth::Options& opts,
-            const Options& gpu = {});
+            const Options& gpu);
+  // (a second constructor, not a default argument: GCC takes no `= {}` of a nested struct with member defaults)
+  ClothGpu(nvvk::ResourceAllocator* alloc, nvapp::Application* app, std::vector<fv::physics::cloth::Surface> meshes, const fv::physics::cloth::Options& opts)
+      : ClothGpu(alloc, app, std::move(meshes), opts, Options{})
+  {
+  }
   ~ClothGpu() override;
   ClothGpu(const ClothGpu&)            = delete;
   ClothGpu& operator=(const ClothGpu&) = delete;

@@ -208,6 +208,8 @@ set(TEST_SOURCES
     test_fv_play.cpp
     ${CMAKE_SOURCE_DIR}/src/fv_play.cpp
     ${CMAKE_SOURCE_DIR}/src/fv_play_car.cpp
+    # Where the rasterizer's sun shadow map goes
+    test_shadow_fit.cpp
     # Auto white balance: the light in a frame, and the white balance that makes it grey
     test_white_balance.cpp
     ${CMAKE_SOURCE_DIR}/src/white_balance.cpp

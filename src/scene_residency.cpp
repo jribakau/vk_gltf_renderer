@@ -357,6 +357,7 @@ void Residency::clear()
   m_heldMaterials.clear();
   m_textureInfoPool = poolFromOne(m_options.textureInfoLimit);
   m_textureInfos.assign(1, {});
+  staleDrawLists();
   m_renderNodes = m_renderPrims = m_sceneDesc = {};
   m_tlas                                      = {};
   m_tlasRows.clear();  // the next build writes every row
@@ -2755,6 +2756,37 @@ void Residency::freeSpan(uint32_t start, uint32_t count)
     m_gpu.retire([pool = m_textureInfoPool, start, count] { pool->destroyRangeID(start, count); });
 }
 
+void Residency::staleDrawLists()
+{
+  m_drawListsStale = true;
+  m_drawListsRevision++;
+}
+
+// The raster lists from the live instances' materials, in slot order
+void Residency::buildDrawLists() const
+{
+  if(!std::exchange(m_drawListsStale, false))
+    return;
+  for(auto& list : m_drawLists)
+    list.clear();
+  m_hasTransmission = false;
+  for(uint32_t s = 0; s < m_instances.size(); s++)
+  {
+    const std::optional<Instance>& inst = m_instances[s];
+    if(!inst)
+      continue;
+    const nvvkgltf::MaterialBits& bits = m_materialStates[inst->materialSlot]->bits;
+    if(bits.solid())
+      m_drawLists[size_t(DrawList::eSolid)].push_back(s);
+    if(bits.solidDoubleSided())
+      m_drawLists[size_t(DrawList::eSolidDoubleSided)].push_back(s);
+    if(bits.blend())
+      m_drawLists[size_t(DrawList::eBlend)].push_back(s);
+    m_drawLists[size_t(DrawList::eAll)].push_back(s);
+    m_hasTransmission |= bits.transmission;
+  }
+}
+
 // ---------- An entity's draws ----------
 
 void Residency::countRun(EntityId entity, uint32_t prim, uint32_t materialSlot, int delta)
@@ -3686,6 +3718,7 @@ SyncResult Residency::sync(RetainedScene& scene)
     result.buffersChanged = true;
   if(result.drawListChanged || m_bitsChanged)
   {
+    staleDrawLists();
     result.drawListChanged = true;
     m_tlasAllRows |= m_bitsChanged;  // its bits are in every row drawn with it
   }
@@ -3697,6 +3730,7 @@ SyncResult Residency::sync(RetainedScene& scene)
   {
     syncStructure(scene, entitiesDrawing(scene, failed), {}, nullptr, result);
     m_parkedDrawn          = m_parked;
+    staleDrawLists();
     result.drawListChanged = true;
     syncRows(scene, changes, result);
   }

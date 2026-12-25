@@ -1,7 +1,8 @@
-# Figure Viewer's renderer
+# Survivor's renderer
 
-The render process of [Figure Viewer](../..): a Vulkan path tracer that runs headless,
-driven by its host (`src/fv_*`) over a local protocol, and hands the app its frames. It began as a fork
+The game's fork of Figure Viewer's render process: a Vulkan path tracer and, beside it, a rasterizer on
+the same scene and materials. It runs headless, driven by its host (`src/fv_*`) over a local protocol.
+Figure Viewer's renderer began as a fork
 of NVIDIA's [vk_gltf_renderer](https://github.com/nvpro-samples/vk_gltf_renderer) on
 [nvpro_core2](https://github.com/nvpro-samples/nvpro_core2), and no longer merges it: the standalone
 window, its panels and the features the app has no use for are gone.

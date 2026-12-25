@@ -2,7 +2,7 @@
 
 > **For contributors and agents.** High-level architecture, source map, and the material system — concepts plus pointers into `src/` and `shaders/`, not a restatement of the code. For the scene data-flow deep dive see [Rendering Architecture](RENDERING_ARCHITECTURE.md).
 
-This project is developer-oriented: the **RTX path tracer** is the renderer and the reference for ray tracing glTF PBR materials; DLSS Ray Reconstruction keeps it interactive while the view moves. (A forward rasterizer it once had beside the path tracer was removed on 2026-11-02.)
+This project is developer-oriented: the **RTX path tracer** is the reference for ray tracing glTF PBR materials, kept interactive by DLSS Ray Reconstruction while the view moves, and the **[rasterizer](#the-rasterizer)** is the game's fast path. Both draw the same retained scene.
 
 ## Quick Navigation
 
@@ -29,7 +29,7 @@ For the internal data-flow walkthrough (retained scene -> residency -> GPU/TLAS)
 |---|---|
 | `onAttach()` | Create Vulkan resources, compile shaders, set up descriptor sets |
 | `onDetach()` | Clean up all GPU resources |
-| `onRender(cmd)` | Record rendering commands (the path tracer, then tone map) |
+| `onRender(cmd)` | Record rendering commands (the path tracer or the rasterizer, then tone map) |
 | `onResize()` | Recreate G-Buffer and notify renderers |
 | `onUIRender()` | Frame-top work that may wait on the GPU: pending loads, environment bakes, resizes (nothing draws a UI; the name is `nvapp`'s) |
 
@@ -84,7 +84,10 @@ src/
 ├── fv_journal.cpp/hpp          # The edit history's steps (undo, redo, merge); fv_host_journal.cpp captures
 │                               #   each edit's undo and redo from the host's state as it applies
 ├── renderer_selection.cpp      # What the host calls for picks, selection, Fit and the gizmo; selection events into Resources
-├── renderer_base.hpp           # BaseRenderer: abstract base of the PathTracer
+├── renderer_base.hpp           # BaseRenderer: abstract base of the PathTracer and the Rasterizer
+├── renderer_rasterizer.cpp/hpp # Forward PBR rasterizer (see The rasterizer)
+├── rendering_mode.hpp          # Which of the two draws
+├── shadow_fit.hpp              # Where the raster's sun shadow map goes (unit-tested)
 ├── renderer_pathtracer.cpp/hpp # Monte Carlo path tracer (Vulkan ray tracing + ray query)
 ├── renderer_pathtracer_shaders.cpp # Its shaders and pipelines: compiling, the SPIR-V cache, the variants
 ├── sample_schedule.hpp         # Samples per frame: ending on stops (cap, --outputSamples), the Auto SPP controller, a still's time limit and clamp scale
@@ -92,7 +95,7 @@ src/
 ├── env_image_loader.cpp/hpp    # Decodes .hdr / .exr lat-longs to float RGBA for HdrIbl
 ├── env_texels.hpp              # An EXR's NaN, infinite and negative texels made fit to light by
 ├── env_baker.cpp/hpp           # Bakes an analytic sky into the lat-long image + importance buffer
-│                               #   that HdrIbl consumes (preview vs. commit)
+│                               #   that HdrIbl / HdrEnvDome consume (preview vs. commit)
 ├── gltf_environment_sky.cpp/hpp# OMI_environment_sky parse/write/strip, raw-value passthrough
 ├── mcp_timing.cpp/hpp          # Optional MCP endpoint (--mcp): recompile shaders, time a
 │                               #   GPU pass over a window (docs/mcp.md)
@@ -289,7 +292,11 @@ shaders/
 ├── sample_map_io.h.slang       # Its bindings and push constant
 ├── invalid_samples.h.slang     # A frame's block of non-finite samples and guides: counts and the first pixels
 ├── gltf_light_ies.h.slang      # EXT_lights_ies: photometric-profile falloff lookup
-├── sky_background.h.slang      # Background (sun-bearing) field for authored skies
+├── gltf_raster.slang           # Rasterizer: vertex, fragment, depth prepass, shadow map, ground
+├── raster_occlusion.slang      # Rasterizer: its traced occlusion and shadows, at half resolution
+├── raster_rays.h.slang         # ...the rays both of those trace
+├── sky_background.h.slang      # Background (sun-bearing) field for authored skies; shared by both paths
+├── sky_background.slang        # Rasterizer background pass that draws it
 ├── sky_world.h.slang           # The physical sky round a planet that stands in the scene: the sky a ray sees
 │                               #   from any place, the sun's and the sky's light at a point of the planet
 ├── world_bodies.h.slang        # The other bodies in that planet's sky as spheres: where a ray meets one, what
@@ -1232,6 +1239,33 @@ follows a change over some frames).
   (`Resources::sceneChanges`, counted by `GltfRenderer::resetFrame`) cuts every cell's weight, so an
   edited light or pose is taken up within some frames; replacing the scene empties the table.
 
+## The rasterizer
+
+`Rasterizer` (`src/renderer_rasterizer.cpp`) draws the retained scene forward, when `renderSystem`
+asks for it. It shares the path tracer's scene, textures, lights, environment and material evaluation;
+what it has of its own is how light is gathered. A frame, in order (`Rasterizer::onRender`):
+
+1. **Background**: the baked environment, or an authored sky's own pass (`sky_background.slang`).
+2. **Sun shadow map**: depth along the one directional light `shadow_fit.hpp` picks, sampled with a
+   penumbra that widens with distance from the caster.
+3. **Depth prepass**: opaque and cutout surfaces, with a G-buffer of position and normal, so the main
+   pass shades each pixel once.
+4. **Occlusion**: ambient occlusion and the other lights' shadows, traced against the TLAS at half
+   resolution and filtered (`raster_occlusion.slang`).
+5. **Main pass**: every light in turn, plus prefiltered environment cubes. Which list a surface is
+   drawn in follows its material (`MaterialBits`, `SceneGpuView::DrawList`). With a transmitting surface
+   in the scene the opaque image is captured first, for it to refract.
+6. **DLSS Super Resolution**, when on, from motion vectors that follow the camera, each instance and
+   each deformed vertex ([denoising.md](denoising.md)).
+
+The draws are recorded once and replayed until something changes (`freeRecordCommandBuffer`).
+
+**What it does not draw yet**, all of it the path tracer's alone: bounced light and reflections of the
+scene, emissive meshes as lights, the hair fibre and subsurface models, volumetric haze and shafts,
+clouds, rain, water, the lens and film effects a ray carries, and a planet's sea and ground. Every
+light is looped over at every pixel and nothing is culled on the GPU, so it is not yet fit for a
+large level.
+
 ## Environment Lighting
 
 `Settings::envSystem` (`shaderio::EnvSystem`) selects the environment source. The shaders do not
@@ -1346,7 +1380,7 @@ over the persisted `.ini`.
 ### Add a renderer setting
 
 1. Add state in shared settings/resources.
-2. Bind and consume it in `renderer_pathtracer.cpp`.
+2. Bind and consume it in `renderer_pathtracer.cpp` or `renderer_rasterizer.cpp`.
 3. Persist with the settings handler when needed. The app reaches it by name through the host's
    parameter messages; `src/fv_parameter_filter.hpp` lists what the host keeps to itself.
 

@@ -12,9 +12,9 @@
  */
 
 //
-// Builds Slang `-D` macro lists for scene-optimal shader compiles.
-// Consumes `SceneFeatureSet` from scene_feature_detection and is called from the path
-// tracer before `SlangCompiler::compileFile()`.
+// Builds Slang `-D` macro lists: the path tracer's scene-optimal ones, which consume
+// `SceneFeatureSet` from scene_feature_detection, and the rasterizer's.
+// Called before `SlangCompiler::compileFile()`.
 //
 
 #include "scene_shader_macros.hpp"
@@ -61,6 +61,16 @@ constexpr std::array<FeatureMacro, SceneFeatureSet::kExtensionFeatureCount> kPat
 }};
 
 }  // namespace
+
+void applyRasterShaderMacros(nvslang::SlangCompiler& compiler)
+{
+#if defined(USE_DLSS)
+  compiler.addMacro({"HAS_DLSS_MOTION", "1"});
+#endif
+#if defined(USE_SOFTWARE_VULKAN)
+  compiler.addMacro({"RASTER_BARYCENTRICS_FROM_POSITION", "1"});  // as CMake compiles them
+#endif
+}
 
 void appendPathTracerOptimalMacros(std::vector<std::pair<std::string, std::string>>& macros, const SceneFeatureSet& features)
 {

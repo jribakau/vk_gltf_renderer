@@ -184,6 +184,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   // is a compute pass that has to be created up front. Without it EnvBaker::commit dispatches a
   // null pipeline -- caught only by an assert, so a release build simply crashes.
   m_resources.hdrIbl.initGpuWriter(std::span(env_write_pdf_slang));
+  m_resources.hdrDome.init(&m_resources.allocator, &m_resources.samplerPool, m_app->getQueue(0));
 
   // Application-level memory tracker (frame targets, DLSS images)
   m_resources.appMemoryTracker.init(&m_resources.allocator);
@@ -222,15 +223,14 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   m_silhouette.init(m_resources);
   // The frame an HDR display is shown
   m_hdrOutput.init(m_resources);
-  m_rain.init(m_resources);
   m_lens.init(m_resources);
   m_bloom.init(m_resources);
   m_localExposure.init(m_resources);
   m_sampleMap.init(m_resources);
 
 
-  // Producer for analytic skies. Its lat-long image feeds the same HdrIbl the HDR file path uses,
-  // so the path tracer consumes one environment regardless of sky type.
+  // Producer for analytic skies. Its lat-long image feeds the same HdrIbl / HdrEnvDome pair the
+  // HDR file path uses, so both render paths consume one environment regardless of sky type.
   // Allocated here but only dispatched once a baked sky type is selected.
 
   // Bruneton atmosphere LUTs. Built once here from the Earth defaults; they depend only on the
@@ -320,6 +320,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
 
   // Create resources
   createDescriptorSets();
+  m_rain.init(m_resources);  // its pipeline layout has the scene's set 0
   createHDR("");  // Dummy HDR
   createResourceBuffers();
 
@@ -327,8 +328,10 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   m_pathTracer.setCacheDir(m_cacheDir);
   m_pathTracer.onAttach(m_resources, &m_profilerGpuTimer);
   m_pathTracer.setProfilerTimeline(m_profilerTimeline);
+  m_rasterizer.onAttach(m_resources, &m_profilerGpuTimer);
 
   m_pathTracer.createPipeline(m_resources);
+  m_rasterizer.createPipeline(m_resources);
   // the RTX pipeline the first path-traced frame needs, built on a thread while the app starts
   m_pathTracer.startPipelineWarm(m_resources);
 
@@ -371,6 +374,7 @@ void GltfRenderer::onDetach()
   vkDeviceWaitIdle(m_device);
   m_visualHelpers.deinit();
   m_pathTracer.onDetach(m_resources);
+  m_rasterizer.onDetach(m_resources);
   destroyResources();
 }
 
@@ -388,6 +392,8 @@ void GltfRenderer::onResize(VkCommandBuffer cmd, const VkExtent2D& size)
   m_lens.onResize(cmd, size);
   m_bloom.onResize(cmd, size);
   m_localExposure.onResize(cmd, size);
+  m_rasterizer.onResize(cmd, size, m_resources);
+  m_resources.hdrDome.setOutImage(m_resources.gBuffers.getColorStorageImageInfo(Resources::eImgRendered));
   m_resources.tonemappedUi.update(m_resources.gBuffers.getUiImageView(Resources::eImgTonemapped));
 
   // Resize visual helpers (depth buffer + scene depth descriptor set)
@@ -450,7 +456,7 @@ std::filesystem::path GltfRenderer::headlessOutputPathOrDefault() const
 int GltfRenderer::displayedImageSamples(DisplayBuffer& source) const
 {
   source = m_resources.settings.displayBuffer;
-  if(m_pathTracer.handoffImage(m_resources))
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer && m_pathTracer.handoffImage(m_resources))
     return -1;
 #if defined(USE_DLSS)
   if(const RrStillDenoiser* rr = m_pathTracer.getRrStillDenoiser();
@@ -493,7 +499,7 @@ void GltfRenderer::updateSampleCaptures()
 {
   SampleCapture& capture = m_sampleCapture;
   refreshSampleTargets();
-  if(capture.targets.empty())
+  if(capture.targets.empty() || m_resources.settings.renderSystem != RenderingMode::ePathtracer)
     return;
 
   // A .hdr capture saves the rendered image, never a denoiser's (saveViewportImage): name it after
@@ -543,7 +549,7 @@ void GltfRenderer::onPostRender()
   // A still's frames run one at a time. Queued, they gain a sample nothing can see, and an edit arriving
   // now would wait for all of them before its first moving frame, freezing and then jumping the image
   // at the start of every action. (A moving view's frames queue, for their rate; a window presents after this.)
-  if(m_streamHost && !m_pathTracer.dlssFrame())
+  if(m_streamHost && m_resources.settings.renderSystem == RenderingMode::ePathtracer && !m_pathTracer.dlssFrame())
   {
     const nvvk::SemaphoreInfo frame = m_app->getFrameSignalSemaphore();
     const VkSemaphoreWaitInfo wait{.sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
@@ -718,10 +724,12 @@ void GltfRenderer::onUIRender()
 
 //--------------------------------------------------------------------------------------------------
 // Render the scene
-// What a pixel of the frame holds in GPU memory, for refuseFrameSize and for the room DLSS has to find
-// when it comes on: the driver's usage between 1080p and 4K (scripts/memory-limit-check.py, RTX 4080,
-// 2026-11-01, while a rasterizer still kept its targets beside the path tracer's, so an upper bound now).
-// DLSS is its guides and the upscaler's history, which the driver holds.
+// What a pixel of the frame holds in GPU memory, for refuseFrameSize and for the room a change of mode
+// has to find: the driver's usage between 1080p and 4K, a session per mode (scripts/memory-limit-check.py,
+// RTX 4080, 2026-11-01). Both renderers keep their targets at the frame's size whichever draws, so
+// the rasterizer's holds the path tracer's too. DLSS is its guides and the upscaler's history, which the
+// driver holds.
+constexpr uint32_t kRasterBytesPerPixel     = 236;
 constexpr uint32_t kPathTracerBytesPerPixel = 209;
 constexpr uint32_t kDlssBytesPerPixel       = 143;
 constexpr uint32_t kMostBytesPerPixel       = kPathTracerBytesPerPixel + kDlssBytesPerPixel;
@@ -849,7 +857,7 @@ uint64_t GltfRenderer::sceneBudget() const
 }
 
 // A tenth of the budget stays free for what grows unasked (a BLAS refit, a denoiser's targets), and so
-// does what DLSS would add to the frame, for it to find when it comes on.
+// does what the path tracer's frame would add to the rasterizer's, for a switch of mode to find.
 std::optional<int64_t> GltfRenderer::sceneHeadroom() const
 {
   const MemoryBudget b = deviceMemoryBudget();
@@ -1001,7 +1009,9 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
   m_profilerTimeline->frameAdvance();
   gpu_trail::frameStart(cmd, ++m_trailFrames);
   // for refuseFrameSize on the stream's thread
-  m_frameBytesPerPixel.store(kPathTracerBytesPerPixel + (m_pathTracer.isDlssEnabled() ? kDlssBytesPerPixel : 0)
+  m_frameBytesPerPixel.store((m_resources.settings.renderSystem == RenderingMode::ePathtracer ?
+                                  kPathTracerBytesPerPixel + (m_pathTracer.isDlssEnabled() ? kDlssBytesPerPixel : 0) :
+                                  kRasterBytesPerPixel)
                               + (m_hdrOutput.active() ? HdrOutput::kBytesPerPixel : 0) + (m_lens.active() ? Lens::kBytesPerPixel : 0) + (m_rain.active() ? Lens::kBytesPerPixel : 0) + (m_bloom.active() ? Bloom::kBytesPerPixel : 0)
                               + (m_localExposure.active() ? LocalExposure::kBytesPerPixel : 0));
   {
@@ -1037,6 +1047,10 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     m_envPreviewPending = false;
     if(isBakedEnvironment(m_resources.settings.envSystem))
     {
+      // Only the rasterizer reads the prefiltered cubemaps, so the path tracer skips the prefilter
+      // and a drag costs it little more than the bake itself.
+      const bool refreshDome = m_resources.settings.renderSystem == RenderingMode::eRasterizer;
+
       // Nothing waits here, so order explicitly: the LUTs, the lat-long image and the sun-disk
       // buffer are still being read by frames in flight, and are read again by this frame's
       // ray-tracing and graphics passes after the rewrite.
@@ -1062,7 +1076,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
       // per-ray from settings, so only the lighting lagged -- but the Bruneton sky *is* its baked
       // image, so without this a drag showed nothing until the mouse came up.
       updateBakerParameters();
-      m_envBaker.preview(cmd, m_resources);
+      m_envBaker.preview(cmd, m_resources, refreshDome);
       nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
       resetFrame();
@@ -1111,7 +1125,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
                      .depthExtent = m_pathTracer.depthExtent(m_resources.gBuffers.getSize())});
 
   // #DLSS motion: the retained scene keeps both tables current every sync (a row at rest is no motion)
-  const bool dlss = m_pathTracer.isDlssEnabled();
+  const bool dlss = m_resources.settings.renderSystem == RenderingMode::ePathtracer && m_pathTracer.isDlssEnabled();
   m_resources.dlssInstanceMotionActive = dlss && m_resources.gpuView().prevObjectToWorldTable() != 0;
   m_resources.dlssDeformMotionActive   = dlss && m_resources.gpuView().prevPositionTable() != 0;
 
@@ -1128,7 +1142,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
   // A shader variant built off the frame is taken in by the frame that traces, or here when none does
   // (the still is complete, or paused): left waiting, the edits it holds back would wait for an
   // unrelated change. It needs no frame of its own; one is traced only for what that leaves to do.
-  const bool variantLeftWork = !(changed || frameChanged) && m_pathTracer.variantBuilt() && !m_pathTracer.takeBuiltVariant(m_resources);
+  const bool variantLeftWork = m_resources.settings.renderSystem == RenderingMode::ePathtracer && !(changed || frameChanged) && m_pathTracer.variantBuilt() && !m_pathTracer.takeBuiltVariant(m_resources);
 
   const bool traced = sample_schedule::frameTraces(changed, frameChanged, variantLeftWork);
   if(traced)
@@ -1154,8 +1168,8 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
             ((m_cameraManip->getProjectionType() == nvutils::CameraManipulator::Orthographic) ? shaderio::eSceneIsOrthographic : 0)
             | (m_resources.settings.useSolidBackground ? shaderio::eSceneUseSolidBackground : 0)
             // A baked analytic sky IS an environment image by the time the shaders see it:
-            // same lat-long texture, same alias table. Flagging it as such is what keeps
-            // sampling and MIS free of per-sky-type branches.
+            // same lat-long texture, same alias table, same prefiltered cubes. Flagging it as
+            // such is what keeps sampling, MIS and raster IBL free of per-sky-type branches.
             | ((m_resources.settings.envSystem == shaderio::EnvSystem::eHdr || isBakedEnvironment(m_resources.settings.envSystem)) ?
                    shaderio::eSceneUseHdrEnvironment :
                    0)
@@ -1201,6 +1215,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
         .envPickEstimate       = 0.25F * m_resources.hdrIbl.getIntegral(),
     };
     fillGround(finfo);
+    fillShadow(finfo);
     // how far the water's moment has gone since the frame before: its ripples' motion, for DLSS
     // (none across the clock's wrap, or from a calm)
     const float waterStep = m_waterTime - m_waterTimeDrawn;
@@ -1386,8 +1401,17 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     // Make sure buffer is ready to be used
     nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 
+    // Switch between renderers based on the current mode
     ++m_resources.drawnFrameCount;
-    m_pathTracer.onRender(cmd, m_resources);
+    switch(m_resources.settings.renderSystem)
+    {
+      case RenderingMode::ePathtracer:
+        m_pathTracer.onRender(cmd, m_resources);
+        break;
+      case RenderingMode::eRasterizer:
+        m_rasterizer.onRender(cmd, m_resources);
+        break;
+    }
   }
   else
   {
@@ -1399,7 +1423,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
       m_cpuTimePrinted = true;
     }
     // Auto denoise the final image of the accumulation
-    if(m_resources.accumulationComplete())
+    if(m_resources.settings.renderSystem == RenderingMode::ePathtracer && m_resources.accumulationComplete())
     {
       m_pathTracer.onAccumulationComplete(cmd, m_resources);
       // A headless run given --ptMaxSamples is done: this frame shows the final image (and its
@@ -1441,7 +1465,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     silhouette(cmd);
   updateSampleCaptures();  // --outputSamples: the image is final for this frame
   // Async click ray-pick: record the pick dispatch on this frame's own command buffer - the TLAS is
-  // already proven valid here (the path tracer just used it above) - then hand off a
+  // already proven valid here (the path tracer/rasterizer just used it above) - then hand off a
   // frame-semaphore to poll instead of blocking. See m_pendingClickPick's comment (renderer.hpp).
   // The hover's pick goes the same way, when no click's is waiting or in flight. A click made while
   // a hover's is in flight takes the picker's one result: that hover is picked again.
@@ -1501,15 +1525,15 @@ void GltfRenderer::onLastHeadlessFrame()
 
 #if defined(USE_DLSS)
 //--------------------------------------------------------------------------------------------------
-// The path tracer's DLSS (Ray Reconstruction).
+// Returns the Dlss instance owned by whichever renderer is currently active.
 Dlss* GltfRenderer::activeDlss()
 {
-  return m_pathTracer.getDlss();
+  return (m_resources.settings.renderSystem == RenderingMode::ePathtracer) ? m_pathTracer.getDlss() : m_rasterizer.getDlss();
 }
 
 const Dlss* GltfRenderer::activeDlss() const
 {
-  return m_pathTracer.getDlss();
+  return (m_resources.settings.renderSystem == RenderingMode::ePathtracer) ? m_pathTracer.getDlss() : m_rasterizer.getDlss();
 }
 #endif
 
@@ -1517,6 +1541,9 @@ const Dlss* GltfRenderer::activeDlss() const
 // Runtime gate for path-tracer guide-buffer shader code.
 bool GltfRenderer::dlssGuideRequired() const
 {
+  if(m_resources.settings.renderSystem != RenderingMode::ePathtracer)
+    return false;
+
 #if defined(USE_DLSS)
   // The build with guides is the one in the exe, warmed at start, and it writes none unless a denoiser
   // asks (ePtDenoiserGuides). Without guides there's nothing prepared: turning the denoiser off froze
@@ -1570,7 +1597,7 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
 
   // The still denoised by DLSS-RR, routed via the DisplayBuffer it sets when it denoises
 #if defined(USE_DLSS)
-  if(m_resources.settings.displayBuffer == DisplayBuffer::eRrStillDenoised)
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer && m_resources.settings.displayBuffer == DisplayBuffer::eRrStillDenoised)
   {
     const RrStillDenoiser* rr = m_pathTracer.getRrStillDenoiser();
     if(rr && rr->hasValidDenoisedOutput())
@@ -1581,10 +1608,13 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
   }
 #endif
   // The DLSS hand-off, shown in place of the denoiser's view while the still's denoiser takes over from DLSS
-  if(const VkDescriptorImageInfo* handoff = m_pathTracer.handoffImage(m_resources))
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer)
   {
-    inputBuffer         = *handoff;
-    inputBuffer.sampler = m_resources.linearSampler;
+    if(const VkDescriptorImageInfo* handoff = m_pathTracer.handoffImage(m_resources))
+    {
+      inputBuffer         = *handoff;
+      inputBuffer.sampler = m_resources.linearSampler;
+    }
   }
 
 #if defined(USE_DLSS)
@@ -1795,7 +1825,7 @@ void GltfRenderer::renderVisualHelpers(VkCommandBuffer cmd)
   // The path tracer writes depth at the size it traces, from the depth image's corner: a DLSS frame at
   // DLSS's input size, a still's frames at the image's own. Not by whether DLSS is up: it stays up
   // through a still it handed to the accumulation, whose depth is full-size.
-  const VkExtent2D depthExtent = m_pathTracer.depthExtent(size);
+  const VkExtent2D depthExtent = m_resources.settings.renderSystem == RenderingMode::ePathtracer ? m_pathTracer.depthExtent(size) : size;
   const glm::vec2  depthBufferSize(static_cast<float>(depthExtent.width), static_cast<float>(depthExtent.height));
 
   m_visualHelpers.render(cmd, m_resources.gBuffers.getColorImage(Resources::eImgTonemapped),
@@ -1947,6 +1977,8 @@ void GltfRenderer::createResourceBuffers()
 //--------------------------------------------------------------------------------------------------
 // Create the descriptor set and the pipelines
 // There are two descriptor: one for the textures (set) and one (push) for the top level acceleration structure and the default output image
+// There are two pipelines: one for the PathTracer and one for the Rasterizer
+// The descriptor set is shared between the two pipelines
 void GltfRenderer::createDescriptorSets()
 {
   // Reserve texture descriptors (m_maxTextures from renderer.hpp, clamped to device limits)
@@ -1965,9 +1997,19 @@ void GltfRenderer::createDescriptorSets()
                                               m_maxSamplers, VK_SHADER_STAGE_ALL, nullptr,
                                               VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT
                                                   | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
-  // 2D environment textures (see shaderio.h HDR_* indices): the lat-long HDR environment image.
+  // 2D IBL/transmission textures (see shaderio.h HDR_* indices):
+  //   [0] HDR_IMAGE_INDEX   lat-long HDR environment image
+  //   [1] HDR_LUT_INDEX     GGX split-sum BRDF LUT
+  //   [2] HDR_SHEEN_INDEX   Charlie sheen directional-albedo LUT (raster only)
+  //   [3] HDR_OPAQUE_INDEX  opaque-pass color capture for screen-space transmission (raster only)
+  // PARTIALLY_BOUND lets the path tracer leave slots [2]/[3] unbound.
   m_resources.descriptorBinding[0].addBinding(shaderio::BindingPoints::eTexturesHdr, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                               HDR_TEXTURE_COUNT, VK_SHADER_STAGE_ALL, nullptr,
+                                              VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT
+                                                  | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
+  // Prefiltered HDR cubemaps: [0] diffuse Lambertian, [1] GGX glossy.
+  m_resources.descriptorBinding[0].addBinding(shaderio::BindingPoints::eTexturesCube,
+                                              VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2, VK_SHADER_STAGE_ALL, nullptr,
                                               VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT
                                                   | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
   NVVK_CHECK(m_resources.descriptorBinding[0].createDescriptorSetLayout(
@@ -1975,7 +2017,7 @@ void GltfRenderer::createDescriptorSets()
   NVVK_DBG_NAME(m_resources.descriptorSetLayout[0]);
 
   // Pool sizes are derived from descriptorBinding[0] (now SAMPLED_IMAGE + SAMPLER for the scene, plus
-  // COMBINED_IMAGE_SAMPLER for the HDR array). Each nvapp::ImTexture (viewport: 1, DLSS guides: 8,
+  // COMBINED_IMAGE_SAMPLER for the HDR/cube arrays). Each nvapp::ImTexture (viewport: 1, DLSS guides: 8,
   // and a margin) additionally uses one VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE descriptor.
   constexpr uint32_t                kImTextureMaxSets = 15;
   std::vector<VkDescriptorPoolSize> poolSize          = m_resources.descriptorBinding[0].calculatePoolSizes();
@@ -2014,8 +2056,16 @@ void GltfRenderer::createDescriptorSets()
   NVVK_DBG_NAME(m_resources.descriptorSetLayout[1]);
 }
 
+void GltfRenderer::setRenderSystem(RenderingMode mode)
+{
+  if(m_resources.settings.renderSystem == mode)
+    return;
+  m_resources.settings.renderSystem = mode;
+  resetFrame();
+}
+
 //--------------------------------------------------------------------------------------------------
-// Recompile the path tracer's shaders and show the result.
+// Recompile the active renderer's shaders and show the result.
 // SYNC NOTE: the recompile destroys live pipelines, so the queue must be drained first.
 bool GltfRenderer::reloadShaders()
 {
@@ -2026,11 +2076,15 @@ bool GltfRenderer::reloadShaders()
 }
 
 //--------------------------------------------------------------------------------------------------
-// Recompile the path tracer's shaders.
+// Recompile the shaders of the current renderer.
 bool GltfRenderer::compileShaders()
 {
   nvutils::ScopedTimer st(__FUNCTION__);
-  return m_pathTracer.reloadShader(m_resources);
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer)
+  {
+    return m_pathTracer.reloadShader(m_resources);
+  }
+  return m_rasterizer.compileShader(m_resources, true);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -2074,9 +2128,23 @@ bool GltfRenderer::updateFrameCounter()
   if(m_stillPaused && m_framesSinceChange >= kPausedStillFrames)
     return false;
   m_framesSinceChange++;
+  // The rasterizer's image is complete after one frame: drawing it again changes nothing, and a
+  // drawn-frame count that stands still is what lets the frame stream idle (frame_stream.cpp). A
+  // dirty scene still draws (the caller ORs this with its dirty flags). Not with DLSS on, whose
+  // super-resolution accumulates its jittered frames.
+  if(m_resources.settings.renderSystem == RenderingMode::eRasterizer && m_resources.frameCount >= 1)
+  {
+#if defined(USE_DLSS)
+    const bool dlssActive = m_rasterizer.getDlss() && m_rasterizer.getDlss()->isActive();
+#else
+    const bool dlssActive = false;
+#endif
+    if(!dlssActive)
+      return false;
+  }
   // The DLSS frames of a hand-off delay are no part of the accumulation: the count waits at 1 (frame
   // 0 was DLSS's) so the frame bound cannot end the still before it begins. They draw all the same.
-  if(m_resources.frameCount >= 1 && m_pathTracer.dlssHandoffDelayPending())
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer && m_resources.frameCount >= 1 && m_pathTracer.dlssHandoffDelayPending())
     return true;
   m_resources.frameCount++;
   return true;
@@ -2139,6 +2207,7 @@ void GltfRenderer::destroyResources()
   m_resources.tonemappedUi.deinit();
   m_resources.gBuffers.deinit();
   m_resources.hdrIbl.deinit();
+  m_resources.hdrDome.deinit();
   m_resources.samplerPool.deinit();
   m_resources.staging.deinit();
   m_rayPicker.deinit();

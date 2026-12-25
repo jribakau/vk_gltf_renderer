@@ -24,6 +24,14 @@
 namespace nvvkgltf {
 
 /*-------------------------------------------------------------------------------------------------
+# function applyRasterShaderMacros
+
+> The macros CMake compiles the raster shaders with, for a file-based compile of them on the shared
+> `nvslang::SlangCompiler` (motion vectors when DLSS is built in). Call after `clearMacros()`.
+-------------------------------------------------------------------------------------------------*/
+void applyRasterShaderMacros(nvslang::SlangCompiler& compiler);
+
+/*-------------------------------------------------------------------------------------------------
 # function appendPathTracerOptimalMacros
 
 > Append scene-aware optimal-mode macros for path tracer recompiles.

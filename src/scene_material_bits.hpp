@@ -44,7 +44,19 @@ struct MaterialBits
 {
   uint32_t instanceFlags = 0;
   uint8_t  instanceMask  = 0;
-  bool     operator==(const MaterialBits&) const = default;
+  // The raster lists' key: no texel is part see-through (alpha mode OPAQUE, or MASK, whose cutout the
+  // depth prepass tests), double-sided, transmissive
+  bool alphaSolid   = false;
+  bool doubleSided  = false;
+  bool transmission = false;
+
+  // The raster lists. A double-sided transmissive surface is in two: its front in the solid pass, and
+  // what shows through it in the blend one.
+  bool solid() const { return alphaSolid && !doubleSided && !transmission; }
+  bool solidDoubleSided() const { return alphaSolid && doubleSided; }
+  bool blend() const { return !alphaSolid || transmission; }
+
+  bool operator==(const MaterialBits&) const = default;
 };
 
 // No ray can keep the surface and it emits nothing (materialBits gives it no instance mask)
@@ -88,6 +100,10 @@ inline MaterialBits materialBits(const fv::mat::Material& mat)
   // it. An emitter stays, however transparent (a ghost light). Spec-gloss takes its alpha elsewhere.
   if(invisible(mat))
     bits.instanceMask = 0;
+
+  bits.alphaSolid   = opaque || mat.alphaMode == fv::mat::AlphaMode::eMask;
+  bits.doubleSided  = mat.doubleSided;
+  bits.transmission = transmission > 0.0f;
   return bits;
 }
 

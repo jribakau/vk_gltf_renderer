@@ -1706,12 +1706,14 @@ void RetainedSceneVk::clear()
   m_hasScene = false;
   m_lights.clear();
   m_bounds = {};
+  m_transformsRevision++;
 }
 
 void RetainedSceneVk::afterSync(RetainedScene& scene, const SyncResult& result)
 {
   if(!result.changed)
     return;
+  m_transformsRevision++;
   m_lights.clear();
   for(const LightItem& item : scene.lightItems())
   {
@@ -1748,6 +1750,49 @@ VkAccelerationStructureKHR RetainedSceneVk::tlas() const
 uint32_t RetainedSceneVk::renderNodeCapacity() const
 {
   return m_hasScene ? m_residency.instanceCapacity() : 0;
+}
+
+const std::vector<uint32_t>& RetainedSceneVk::drawList(DrawList list) const
+{
+  switch(list)
+  {
+    case DrawList::eSolid:
+      return m_residency.drawList(Residency::DrawList::eSolid);
+    case DrawList::eSolidDoubleSided:
+      return m_residency.drawList(Residency::DrawList::eSolidDoubleSided);
+    case DrawList::eBlend:
+      return m_residency.drawList(Residency::DrawList::eBlend);
+    case DrawList::eAll:
+      break;
+  }
+  return m_residency.drawList(Residency::DrawList::eAll);
+}
+
+SceneGpuView::DrawRecord RetainedSceneVk::drawRecord(uint32_t renderNode) const
+{
+  const Residency::Instance* inst = m_residency.instance(renderNode);
+  const Residency::Prim*     prim = inst ? m_residency.prim(inst->prim) : nullptr;
+  const Residency::MeshGpu*  mesh = prim ? m_residency.meshGpu(prim->mesh) : nullptr;
+  if(!mesh)
+    return {};
+  // a deformed prim draws its drawer's output, which the deform passes wrote (its row says so too)
+  const Residency::DrawerGpu* drawer = prim->drawer.isNone() ? nullptr : m_residency.drawer(prim->drawer, prim->mesh);
+  return {.vertexBuffer = m_gpu.vkBuffer(drawer ? drawer->positions : mesh->positions),
+          .indexBuffer  = m_gpu.vkBuffer(prim->indices),
+          .indexCount   = prim->indexCount,
+          .materialID   = int32_t(inst->materialSlot),
+          .renderPrimID = int32_t(inst->prim),
+          .visible      = inst->shown && !inst->offCamera,
+          .castsShadow  = inst->shown && !inst->link.shadowless};
+}
+
+std::optional<glm::vec3> RetainedSceneVk::worldCentre(uint32_t renderNode) const
+{
+  const Residency::Instance* inst = m_residency.instance(renderNode);
+  const Residency::Prim*     prim = inst ? m_residency.prim(inst->prim) : nullptr;
+  if(!prim)
+    return std::nullopt;
+  return glm::vec3(inst->world * glm::vec4((prim->boundsMin + prim->boundsMax) * 0.5f, 1.f));
 }
 
 SceneGpuView::MemoryStats RetainedSceneVk::memoryStats() const

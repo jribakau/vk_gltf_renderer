@@ -7,14 +7,20 @@ file **and** this file in the same commit.
 
 ## What this is
 
-The render process of Figure Viewer, a fork that no longer merges upstream: it runs headless only,
-its host (`src/fv_*`) driving it over a local protocol, with no window or panels of its own. It began as
-a Vulkan **ray tracing** renderer for glTF 2.0 scenes, built on
+**Survivor's renderer**: the game's fork of Figure Viewer's render process (`develop` at `9c35a95`),
+itself a fork of NVIDIA's Vulkan **ray tracing** renderer for glTF 2.0 scenes, built on
 [nvpro_core2](https://github.com/nvpro-samples/nvpro_core2) with
-[Slang](https://github.com/shader-slang/slang) shaders. It has one render path, the **RTX path
-tracer** (`renderer_pathtracer`), kept interactive by DLSS Ray Reconstruction while the view moves.
-The rasterizer it once had beside it was removed (2026-11-02): don't bring a second render path back
-for previews.
+[Slang](https://github.com/shader-slang/slang) shaders. It still runs headless, its host (`src/fv_*`)
+driving it over a local protocol.
+
+Two render paths draw the same scene, chosen by the `renderSystem` setting (`src/rendering_mode.hpp`):
+
+- **RTX path tracer** (`renderer_pathtracer`): the reference for materials and light, kept interactive
+  by DLSS Ray Reconstruction. The default.
+- **Rasterizer** (`renderer_rasterizer`): the game's fast path, with ray-traced shadows and occlusion
+  and DLSS Super Resolution. Figure Viewer removed it on 2026-11-02 and has one path; **this fork
+  keeps both on purpose**, so a merge from Figure Viewer must not take the removal again. What it
+  draws and what it does not yet: [docs/developer.md](docs/developer.md#the-rasterizer).
 
 C++20. Host and device share structs via `shaders/shaderio.h`.
 
@@ -55,8 +61,8 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
 
 ## Source layout (one line each; full map in developer.md)
 
-- `src/renderer*.{cpp,hpp}` — the render backend (`BaseRenderer` → `PathTracer`), plus a separate
-  `Silhouette` compute pass, orchestrated by `renderer.cpp` (`GltfRenderer`).
+- `src/renderer*.{cpp,hpp}` — the render backends (`BaseRenderer` → `PathTracer`, `Rasterizer`), plus a
+  separate `Silhouette` compute pass, orchestrated by `renderer.cpp` (`GltfRenderer`).
 - `src/scene_retained*`, `src/scene_residency*`, `src/scene_import_gltf.*`, `src/scene_export_gltf.*` —
   the scene: its store, kept resident (GPU tables, BLAS, TLAS), and glTF in and out.
 - `src/env_baker.*`, `src/gltf_environment_sky.*` — the analytic sky bake (an authored or
@@ -119,14 +125,15 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
 ## Invariants — do not break these
 
 - **The scene's GPU resources are the retained scene's.** Scene buffers, textures and descriptors
-  are built once, fed by a stream host or imported by `--scenefile`; the path tracer, the silhouette
+  are built once, fed by a stream host or imported by `--scenefile`; both render paths, the silhouette
   and the pickers read them through `SceneGpuView` (`Resources::gpuView()`), never the backend's own
-  objects.
+  objects. A change for one path must not fork or duplicate that shared state.
 - **Instances are derived from entities**, incrementally (`rs::Residency`): don't hand-mutate its
   tables; edit the store (`GltfRenderer::hostScene`), and there is no glTF model beside it.
 - **Materials are evaluated in one place.** New glTF material extensions land in the path tracer's
   Slang material eval (`shaders/gltf_material_eval.h.slang`, gated by `MAT_EXT_*` flags in
-  `shaders/gltf_material_config.h`).
+  `shaders/gltf_material_config.h`). The rasterizer compiles the same function (`RASTER_PIPELINE`): it
+  follows, it does not lead.
 - **Host/device structs live in `shaders/shaderio.h`** (and the `*_io.h.slang` /
   `*_shaderio.h.slang` headers). Change both sides together; never let CPU and
   GPU layouts drift.

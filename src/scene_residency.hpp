@@ -336,6 +336,14 @@ public:
   // one apart for a figure's meshes one apart
   static int32_t renderNodeOwner(const OwnerTag& owner) { return int32_t((owner.prop * 1024u + uint32_t(owner.local + 1)) & 0x7FFFFFFFu); }
 
+  // The raster lists (SceneGpuView::DrawList)
+  enum class DrawList
+  {
+    eSolid,
+    eSolidDoubleSided,
+    eBlend,
+    eAll,
+  };
   struct Instance
   {
     EntityId   entity;
@@ -485,6 +493,19 @@ public:
   AccelHandle tlas() const { return m_tlas; }
   uint32_t    instanceCapacity() const { return m_instanceCapacity; }
   uint32_t    instanceHighWater() const { return uint32_t(m_instances.size()); }
+  // Live instances by how their material draws, in slot order; hidden ones included (a draw skips
+  // them). Made when asked for: nothing of a sync reads them, so the path tracer never pays for them.
+  const std::vector<uint32_t>& drawList(DrawList list) const
+  {
+    buildDrawLists();
+    return m_drawLists[size_t(list)];
+  }
+  uint64_t drawListsRevision() const { return m_drawListsRevision; }
+  bool     hasTransmission() const
+  {
+    buildDrawLists();
+    return m_hasTransmission;
+  }
   uint32_t    primCapacity() const { return m_primCapacity; }
   // What the last sync looked at: the entities whose draws it went through, the instances it made or
   // compared with what they should be, and the TLAS rows it worked out again. A sync that moves a few
@@ -773,6 +794,8 @@ private:
   bool     placeSpan(uint32_t count, uint32_t& start);
   void     repackSpans();
   void     freeSpan(uint32_t start, uint32_t count);
+  void     buildDrawLists() const;
+  void     staleDrawLists();
   void     syncLights(RetainedScene& scene);
   void     syncIesProfiles(const RetainedScene& scene);
   // the water table (scene_water.hpp) from every material slot's water
@@ -1078,6 +1101,11 @@ private:
   float                                m_emissiveTotalWeight = 0.f;
   uint32_t                             m_lightGroupMask      = 0;
   float                                m_emissiveMeanLum     = 0.f;
+  // The raster lists, made when read (buildDrawLists): stale from the sync that changed what they hold
+  mutable std::array<std::vector<uint32_t>, 4> m_drawLists;
+  mutable bool                                 m_drawListsStale    = false;
+  mutable bool                                 m_hasTransmission   = false;
+  uint64_t                                     m_drawListsRevision = 0;
   bool                                 m_descDirty           = false;  // a table moved or a count changed
   bool                                 m_emissiveStale       = false;  // see emissiveSettling()
   uint64_t                             m_emitterWriteFrame   = 0;      // the last frame that wrote one

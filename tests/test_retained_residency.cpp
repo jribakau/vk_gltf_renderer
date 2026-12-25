@@ -3004,8 +3004,9 @@ TEST(RetainedResidency, AnUnreadableTextureLeavesTheDefaultImage)
 }
 
 // An edit that swaps a texture frees the old slot only at its retire frame, rewritten to the default
-// image; one that makes the surface a cutout moves its TLAS rows' flags with it.
-TEST(RetainedResidency, AMaterialEditMovesItsTexturesAndFlags)
+// image; one that makes the surface see-through moves its instances to the blend list and its TLAS
+// rows' flags with them.
+TEST(RetainedResidency, AMaterialEditMovesItsTexturesListsAndFlags)
 {
   RetainedScene    scene;
   const auto       table = textureTable(scene);
@@ -3014,7 +3015,9 @@ TEST(RetainedResidency, AMaterialEditMovesItsTexturesAndFlags)
   FakeGpuBackend gpu(2);
   Residency      residency(gpu);
   residency.replace(scene);
-  const int32_t before = residency.textureSlot((*table)[0].texture, {}, true);
+  EXPECT_EQ(residency.drawList(Residency::DrawList::eSolid), std::vector<uint32_t>{0});
+  const int32_t  before   = residency.textureSlot((*table)[0].texture, {}, true);
+  const uint64_t revision = residency.drawListsRevision();
 
   fv::mat::Material edited  = scene.material(mat)->payload;
   edited.baseColorMap.index = 1;  // the other sampler
@@ -3028,6 +3031,17 @@ TEST(RetainedResidency, AMaterialEditMovesItsTexturesAndFlags)
   EXPECT_EQ(residency.textureSlot((*table)[0].texture, {}, true), -1);
   EXPECT_TRUE(gpu.textureDescriptors().at(uint32_t(before)));  // not yet: a frame in flight may sample it
   EXPECT_EQ(gpu.tlas(residency.tlas())->rows[0].flags & nvvkgltf::kInstanceForceOpaque, 0u);
+  EXPECT_EQ(residency.drawList(Residency::DrawList::eBlend), std::vector<uint32_t>{0});
+  EXPECT_TRUE(residency.drawList(Residency::DrawList::eSolid).empty());
+  EXPECT_FALSE(residency.hasTransmission());
+  EXPECT_GT(residency.drawListsRevision(), revision);
+
+  // and glass: the raster captures the opaque image for it
+  scene.setMaterial(mat, withTransmission(edited));
+  gpu.beginFrame();
+  residency.sync(scene);
+  EXPECT_TRUE(residency.hasTransmission());
+
   drain(gpu);
   EXPECT_FALSE(gpu.textureDescriptors().at(uint32_t(before)));
   for(const std::string& p : residencyLeaks(residency, gpu))

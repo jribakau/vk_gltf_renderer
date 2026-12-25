@@ -377,6 +377,12 @@ public:
   VkDeviceAddress              sceneDesc() const override;
   VkAccelerationStructureKHR   tlas() const override;
   uint32_t                     renderNodeCapacity() const override;
+  const std::vector<uint32_t>& drawList(DrawList list) const override;
+  uint64_t                     drawListsRevision() const override { return m_residency.drawListsRevision(); }
+  uint64_t                     transformsRevision() const override { return m_transformsRevision; }
+  DrawRecord                   drawRecord(uint32_t renderNode) const override;
+  std::optional<glm::vec3>     worldCentre(uint32_t renderNode) const override;
+  bool                         hasTransmission() const override { return m_residency.hasTransmission(); }
   bool                         hasOpacityMicromaps() const override { return m_residency.hasOpacityMicromaps(); }
   bool variantMayBuildOffFrame() const override { return !m_residency.drawsBeyondShaderFeatures(); }
   // whether the scene it was imported from has a clip that plays (its clips are evaluated there)
@@ -397,6 +403,7 @@ private:
   bool                   m_hasScene           = false;
   std::vector<LightInfo> m_lights;
   nvutils::Bbox          m_bounds;
+  uint64_t               m_transformsRevision = 0;
 };
 
 }  // namespace rs

@@ -18,7 +18,9 @@
  */
 
 // What a material decides for what draws with it (src/scene_material_bits.hpp): TLAS flags and
-// mask.
+// mask, and the raster lists.
+
+#include <array>
 
 #include <gtest/gtest.h>
 
@@ -66,6 +68,36 @@ TEST(MaterialBits, ACutoutIsTestedAndGlassIsMetFromBehind)
 
   EXPECT_EQ(materialBits(transmissive(1.0)).instanceFlags, nvvkgltf::kInstanceCullDisable);
   EXPECT_EQ(materialBits(transmissive(0.0)).instanceFlags, nvvkgltf::kInstanceForceOpaque);
+}
+
+// The depth prepass draws the solid lists and tests a cutout there: in the blend list its clear texels
+// would be shaded, and written opaque
+TEST(MaterialBits, AMaterialPicksItsRasterLists)
+{
+  const auto lists = [](const tinygltf::Material& m) {
+    const auto bits = materialBits(m);
+    return std::array{bits.solid(), bits.solidDoubleSided(), bits.blend()};
+  };
+  const std::array solid{true, false, false}, doubleSided{false, true, false}, blend{false, false, true};
+
+  tinygltf::Material m;
+  EXPECT_EQ(lists(m), solid);
+  m.doubleSided = true;
+  EXPECT_EQ(lists(m), doubleSided);
+  m.alphaMode = "MASK";
+  EXPECT_EQ(lists(m), doubleSided);
+  m.doubleSided = false;
+  EXPECT_EQ(lists(m), solid);
+  m.alphaMode = "BLEND";
+  EXPECT_EQ(lists(m), blend);
+  m.doubleSided = true;
+  EXPECT_EQ(lists(m), blend);
+
+  EXPECT_EQ(lists(transmissive(1.0)), blend);
+  EXPECT_EQ(lists(transmissive(0.0)), solid);
+  tinygltf::Material pane = transmissive(1.0);  // both its passes
+  pane.doubleSided        = true;
+  EXPECT_EQ(lists(pane), (std::array{false, true, true}));
 }
 
 TEST(MaterialBits, AWalkThroughSurfaceLeavesTheWalkMask)
