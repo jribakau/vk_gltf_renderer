@@ -32,6 +32,8 @@
 #include "shaders/shaderio.h"  // Shared between host and device
 
 
+#include "gi_probes.hpp"
+#include "light_clusters.hpp"
 #include "resources.hpp"
 #include "renderer_base.hpp"
 
@@ -50,6 +52,9 @@ public:
   void onResize(VkCommandBuffer cmd, const VkExtent2D& size, Resources& resources) override;
   void onRender(VkCommandBuffer cmd, Resources& resources) override;
   void onSceneInvalidated(Resources& resources) override;
+
+  // How many frames a still view goes on changing for: while its bounced light settles. 0 with no probes
+  int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources); }
   void notifyDlssContentReset(Resources& resources) override;
 
   bool compileShader(Resources& resources, bool fromFile = true) override;
@@ -186,6 +191,12 @@ private:
   int                        m_recordedRtShadowRays = -1;
   int                        m_recordedAoRays       = -1;
 
+  // The lights that reach each part of the view: what the main pass and the occlusion pass loop over
+  LightClusters m_lightClusters;
+
+  // The light bounced about the scene, which the main pass shades with in the environment's place
+  GiProbes m_giProbes;
+
   // Depth prepass and occlusion pass (raster_occlusion.slang). The prepass draws the opaque surfaces'
   // depth and a G-buffer (position, normal), so the main pass shades each pixel once; the occlusion
   // pass traces the ambient occlusion and the shadows of the lights the shadow map does not cover
@@ -193,7 +204,7 @@ private:
   // Tracing them in the fragment shader instead cost about 60 ms per ray at 4K.
   VkShaderEXT              m_prepassFragmentShader{};
   nvvk::Image              m_occGbuffer{};   // R32G32B32A32_UINT at the render extent
-  nvvk::Image              m_occRaw{};       // R16G16B16A16_SFLOAT, 2 layers, half the render extent
+  nvvk::Image              m_occRaw{};       // R16G16B16A16_SFLOAT, RASTER_OCCLUSION_LAYERS layers, half the render extent
   nvvk::Image              m_occFiltered{};  // the same, filtered: what the main pass reads
   VkExtent2D               m_occExtent{};
   nvvk::DescriptorBindings m_occBindings;

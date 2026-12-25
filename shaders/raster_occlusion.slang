@@ -9,8 +9,8 @@
 // fragment traced, and the uber-shader hid the rays' latency poorly. Here a depth prepass has
 // already found each pixel's visible surface (the G-buffer: its position and geometric normal), so
 // traceMain traces the ambient occlusion and the shadows of the lights the shadow map does not
-// cover once per half-resolution texel, from a lean shader, and blurMain filters the result over
-// the texels at the same depth. The raster's fragments read it back with a depth-aware upsample.
+// cover (the ones that reach the texel's cluster: light_clusters.h.slang) once per half-resolution
+// texel, from a lean shader, and blurMain filters the result over the texels at the same depth. The raster's fragments read it back with a depth-aware upsample.
 
 #include "gltf_scene_io.h.slang"
 #include "gltf_vertex_access.h.slang"
@@ -21,6 +21,7 @@
 #include "nvshaders/ray_utils.h.slang"  // pointOffset, for get_hit.h.slang
 #include "sky_background.h.slang"  // makeSkySunLight, applySkySunLight
 #include "ground.h.slang"
+#include "gltf_light_ies.h.slang"
 
 // clang-format off
 [[vk::push_constant]]                                           ConstantBuffer<RasterOcclusionPushConstant> pushConst;
@@ -78,7 +79,6 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
   // The texel stands for the top-left pixel of its 2x2 block
   const uint2  pixel = min(tid.xy * 2u, fullSize - 1u);
   const uint4  g     = g_gbuffer[pixel];
-  const float3 eye   = float3(pushConst.frameInfo.viewInv[3].x, pushConst.frameInfo.viewInv[3].y, pushConst.frameInfo.viewInv[3].z);
 
   float3 P, N;
   float  radius;
@@ -95,8 +95,10 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
   }
   else
   {
-    g_raw[uint3(tid.xy, 0)] = float4(1.0, 0.0, 1.0, 1.0);
-    g_raw[uint3(tid.xy, 1)] = float4(1.0);
+    RasterOcclusion none = rasterOcclusionNone();
+    none.layers[0].y     = 0.0;
+    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+      g_raw[uint3(tid.xy, i)] = none.layers[i];
     return;
   }
 
@@ -112,27 +114,87 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
   const float2 fp = float2(pixel);
   const float  ao = rayTracedOcclusion(hit, N, radius, fp, pushConst.aoRays);
 
-  float shadows[RASTER_OCCLUSION_LIGHTS] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+  RasterOcclusion o = rasterOcclusionNone();
+  o.layers[0].x     = ao;
+  o.layers[0].y     = occlusionDepth(P);
   if(pushConst.shadowRays > 0)
   {
-    SceneFrameInfo* fi         = pushConst.frameInfo;
-    const int       lightCount = min(pushConst.gltfScene.numLights + (fi.rendererSunLight != 0 ? 1 : 0), RASTER_OCCLUSION_LIGHTS);
-    for(int i = 0; i < lightCount; i++)
+    SceneFrameInfo* fi    = pushConst.frameInfo;
+    uint*           row   = pushConst.lightClusters + occlusionCluster(int2(tid.xy), o.layers[0].y) * LC_STRIDE;
+    const int       count = int(row[0]);
+
+    // The lights past the slots share one shadow: the part of their light together that arrives. A
+    // ray each to `REST_RAYS` of them, picked by what each would bring here (a reservoir a ray, each
+    // reusing the one random number it began with), so its cost is the same for ten lamps or fifty.
+    static const int REST_RAYS = 4;
+    float            restSum   = 0.0;
+    int              restPick[REST_RAYS];
+    float            restU[REST_RAYS];
+    for(int r = 0; r < REST_RAYS; r++)
     {
+      restPick[r] = -1;
+      restU[r]    = (float(r) + interleavedGradientNoise(fp + float2(17.0, 5.0))) / float(REST_RAYS);
+    }
+
+    for(int k = 0; k < count; k++)
+    {
+      const int i     = int(row[1 + k]);
       GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[i];
       applySkySunLight(light, i, fi);
       if(i == fi.shadowLightIndex && light.type == LightType::eLightTypeDirectional)
         continue;  // the shadow map's
       // out of the light's reach (range, cone, no intensity): nothing to shadow
-      const float3 toLight = light.type == LightType::eLightTypeDirectional ? -light.direction : normalize(light.position - P);
-      if(all(singleLightContribution(light, P, toLight).intensity == 0.0))
+      const float3 toLight   = light.type == LightType::eLightTypeDirectional ? -light.direction : normalize(light.position - P);
+      const float3 intensity = singleLightContribution(light, P, toLight).intensity;
+      if(all(intensity == 0.0))
         continue;
-      shadows[i] = rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays);
+      if(k < LC_SHADOW_SLOTS)
+      {
+        setRasterOcclusionShadow(o, k, rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays));
+        continue;
+      }
+      // what it would bring: a surface facing away keeps a little, for one that lets light through
+      const float w = max(intensity.x, max(intensity.y, intensity.z)) * evalIesFactor(pushConst.gltfScene, light, P)
+                      * max(dot(N, toLight), 0.05);
+      if(!(w > 0.0))
+        continue;
+      restSum += w;
+      const float p = w / restSum;
+      for(int r = 0; r < REST_RAYS; r++)
+      {
+        if(restU[r] < p)
+        {
+          restPick[r] = i;
+          restU[r]    = restU[r] / p;
+        }
+        else
+          restU[r] = (restU[r] - p) / max(1.0 - p, 1e-6);
+      }
+    }
+    if(restSum > 0.0)
+    {
+      float lit = 0.0;
+      for(int r = 0; r < REST_RAYS; r++)
+      {
+        const int i     = restPick[r];
+        GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[max(i, 0)];
+        applySkySunLight(light, i, fi);
+        lit += rayTracedShadow(i, light, hit, N, fp + float2(0.0, 13.0 * float(r)), 1);
+      }
+      setRasterOcclusionShadow(o, RASTER_OCCLUSION_REST, lit / float(REST_RAYS));
     }
   }
 
-  g_raw[uint3(tid.xy, 0)] = float4(ao, length(P - eye), shadows[0], shadows[1]);
-  g_raw[uint3(tid.xy, 1)] = float4(shadows[2], shadows[3], shadows[4], shadows[5]);
+  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+    g_raw[uint3(tid.xy, i)] = o.layers[i];
+}
+
+RasterOcclusion rawTexel(int2 q)
+{
+  RasterOcclusion o;
+  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+    o.layers[i] = g_raw[uint3(q, i)];
+  return o;
 }
 
 // A 5x5 filter over the texels at the same depth: the traced rays' per-pixel rotations average out
@@ -147,39 +209,39 @@ void blurMain(uint3 tid: SV_DispatchThreadID)
   if(tid.x >= size.x || tid.y >= size.y)
     return;
 
-  const float4 c0 = g_raw[uint3(tid.xy, 0)];
-  const float  d0 = c0.y;
-  if(d0 <= 0.0)
+  const RasterOcclusion own = rawTexel(int2(tid.xy));
+  const float           d0  = own.layers[0].y;
+  RasterOcclusion       sum = own;
+  if(d0 > 0.0)
   {
-    g_filtered[uint3(tid.xy, 0)] = c0;
-    g_filtered[uint3(tid.xy, 1)] = g_raw[uint3(tid.xy, 1)];
-    return;
-  }
-
-  const float tolerance = 0.01 * d0;
-  float4      sum0      = float4(0.0);
-  float4      sum1      = float4(0.0);
-  float       wsum      = 0.0;
-  for(int y = -2; y <= 2; y++)
-  {
-    for(int x = -2; x <= 2; x++)
+    const int   cluster   = occlusionCluster(int2(tid.xy), d0);
+    const float tolerance = 0.01 * d0;
+    float       wsum      = 0.0;
+    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+      sum.layers[i] = float4(0.0);
+    for(int y = -2; y <= 2; y++)
     {
-      const int2 q = int2(tid.xy) + int2(x, y);
-      if(any(q < 0) || any(q >= int2(size.xy)))
-        continue;
-      const float4 a = g_raw[uint3(q, 0)];
-      if(a.y <= 0.0)
-        continue;
-      const float w = saturate(1.0 - abs(a.y - d0) / tolerance) * exp(-0.25 * float(x * x + y * y));
-      if(w <= 0.0)
-        continue;
-      sum0 += w * a;
-      sum1 += w * g_raw[uint3(q, 1)];
-      wsum += w;
+      for(int x = -2; x <= 2; x++)
+      {
+        const int2 q = int2(tid.xy) + int2(x, y);
+        if(any(q < 0) || any(q >= int2(size.xy)))
+          continue;
+        const float d = g_raw[uint3(q, 0)].y;
+        if(d <= 0.0)
+          continue;
+        const float w = saturate(1.0 - abs(d - d0) / tolerance) * exp(-0.25 * float(x * x + y * y));
+        if(w <= 0.0)
+          continue;
+        const RasterOcclusion o = occlusionInCluster(rawTexel(q), occlusionCluster(q, d), cluster, own);
+        for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+          sum.layers[i] += w * o.layers[i];
+        wsum += w;
+      }
     }
+    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+      sum.layers[i] /= wsum;
+    sum.layers[0].y = d0;  // the texel's own depth, for the raster's upsample
   }
-  float4 f0 = sum0 / wsum;
-  f0.y      = d0;  // the texel's own distance, for the raster's upsample
-  g_filtered[uint3(tid.xy, 0)] = f0;
-  g_filtered[uint3(tid.xy, 1)] = sum1 / wsum;
+  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+    g_filtered[uint3(tid.xy, i)] = sum.layers[i];
 }

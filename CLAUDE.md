@@ -17,10 +17,11 @@ Two render paths draw the same scene, chosen by the `renderSystem` setting (`src
 
 - **RTX path tracer** (`renderer_pathtracer`): the reference for materials and light, kept interactive
   by DLSS Ray Reconstruction. The default.
-- **Rasterizer** (`renderer_rasterizer`): the game's fast path, with ray-traced shadows and occlusion
-  and DLSS Super Resolution. Figure Viewer removed it on 2026-11-02 and has one path; **this fork
-  keeps both on purpose**, so a merge from Figure Viewer must not take the removal again. What it
-  draws and what it does not yet: [docs/developer.md](docs/developer.md#the-rasterizer).
+- **Rasterizer** (`renderer_rasterizer`): the game's fast path, with culled lights, ray-traced shadows
+  and occlusion, bounced light from probes, and DLSS Super Resolution. Figure Viewer removed it on
+  2026-11-02 and has one path; **this fork keeps both on purpose**, so a merge from Figure Viewer must
+  not take the removal again. What it draws and what it does not yet:
+  [docs/developer.md](docs/developer.md#the-rasterizer).
 
 C++20. Host and device share structs via `shaders/shaderio.h`.
 

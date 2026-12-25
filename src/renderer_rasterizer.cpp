@@ -101,6 +101,9 @@ void Rasterizer::onAttach(Resources& resources, nvvk::ProfilerGpuTimer* profiler
   initSkyBackground(resources);
   initShadowResources(resources);   // before the shaders: their layouts include its set
   initOcclusion(resources);
+  m_lightClusters.init(resources);
+  m_pushConst.lightClusters = m_lightClusters.table();
+  m_giProbes.init(resources);
   compileShader(resources, false);  // Compile the shader
   createOpaqueColorImage(resources);
   createSheenLut(resources);
@@ -136,6 +139,7 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help            = "Rasterizer: rays per pixel for the traced ambient occlusion of the environment light (0: none)",
                  .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
                 &m_aoRays, Persist::eNo, 0, 16);
+  m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",
        .help            = "Rasterizer: Use recorded command buffers",
@@ -261,6 +265,8 @@ void Rasterizer::onDetach(Resources& resources)
   vkDestroyShaderEXT(m_device, m_groundFragmentShader, nullptr);
   vkDestroyShaderEXT(m_device, m_prepassFragmentShader, nullptr);
 
+  m_giProbes.deinit(resources);
+  m_lightClusters.deinit(resources);
   deinitOcclusion(resources);
   deinitShadowResources(resources);
   deinitSkyBackground(resources);
@@ -697,9 +703,23 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
 #endif
   }
 
-  // Make the frame-info (and sky) transfer writes visible to the raster draw.
+  // Make the frame-info (and sky) transfer writes visible to the raster draw and the passes before it.
   nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+                         VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                             | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+
+  m_lightClusters.cmdBuild(cmd, resources, m_profiler);
+
+  // The bounced light's probes; the table's address is baked into the recorded commands
+  const bool probes = m_giProbes.active(resources);
+  if(probes)
+    m_giProbes.cmdUpdate(cmd, resources, glm::vec3(glm::inverse(resources.cameraManip->getViewMatrix())[3]), m_profiler);
+  uint32_t* const probeTable = probes ? m_giProbes.table() : nullptr;
+  if(probeTable != m_pushConst.giProbes)
+  {
+    freeRecordCommandBuffer(resources);
+    m_pushConst.giProbes = probeTable;
+  }
 
   // The depth prepass and, when there are rays to trace, the occlusion pass. The G-buffer and the
   // pass's images follow the render extent; a remade filtered image is a new view for set 3.
@@ -1247,9 +1267,9 @@ void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources
   const VkExtent2D half{(extent.width + 1) / 2, (extent.height + 1) / 2};
   make(m_occGbuffer, VK_FORMAT_R32G32B32A32_UINT, extent, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
   NVVK_DBG_NAME(m_occGbuffer.image);
-  make(m_occRaw, VK_FORMAT_R16G16B16A16_SFLOAT, half, 2, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  make(m_occRaw, VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
   NVVK_DBG_NAME(m_occRaw.image);
-  make(m_occFiltered, VK_FORMAT_R16G16B16A16_SFLOAT, half, 2, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  make(m_occFiltered, VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
   NVVK_DBG_NAME(m_occFiltered.image);
   m_occExtent = extent;
 }
@@ -1328,11 +1348,12 @@ void Rasterizer::traceOcclusion(VkCommandBuffer cmd, Resources& resources)
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occLayout, 0, 1, &resources.descriptorSet, 0, nullptr);
 
   shaderio::RasterOcclusionPushConstant push{};
-  push.frameInfo  = (shaderio::SceneFrameInfo*)resources.bFrameInfo.address;
-  push.gltfScene  = (shaderio::GltfScene*)resources.gpuView().sceneDesc();
-  push.aoRays     = m_pushConst.aoRays;
-  push.shadowRays = m_pushConst.rtShadowRays;
-  push.groundOn   = resources.settings.useInfinitePlane ? 1 : 0;
+  push.frameInfo     = (shaderio::SceneFrameInfo*)resources.bFrameInfo.address;
+  push.gltfScene     = (shaderio::GltfScene*)resources.gpuView().sceneDesc();
+  push.lightClusters = m_lightClusters.table();
+  push.aoRays        = m_pushConst.aoRays;
+  push.shadowRays    = m_pushConst.rtShadowRays;
+  push.groundOn      = resources.settings.useInfinitePlane ? 1 : 0;
   vkCmdPushConstants(cmd, m_occLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
 
   const VkExtent2D half{(m_occExtent.width + 1) / 2, (m_occExtent.height + 1) / 2};
@@ -1857,6 +1878,7 @@ void Rasterizer::freeRecordCommandBuffer(Resources& resources)
 void Rasterizer::onSceneInvalidated(Resources& resources)
 {
   freeRecordCommandBuffer(resources);
+  m_giProbes.clear();  // they hold the outgoing scene's light
   m_sortedBlendNodes.clear();
   m_lastViewMatrix          = glm::mat4(0.f);
   m_lastShadedNodesRevision = 0;

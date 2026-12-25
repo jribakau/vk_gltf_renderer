@@ -47,6 +47,7 @@
 #include "nvshaders/pbr_ibl_eval.h.slang"
 #include "nvshaders/ray_utils.h.slang"
 #include "nvshaders/sample_blur.h.slang"
+#include "raster_ibl.h.slang"
 
 
 // Bindings
@@ -175,75 +176,91 @@ float sunShadow(float3 worldPos, float3 geoNormal, float3 toLight, float angular
   return lit / 32.0;
 }
 
+// A texel of the occlusion pass, its shadows as cluster `cluster` orders its lights
+RasterOcclusion occlusionTexel(int2 q, int cluster)
+{
+  RasterOcclusion o;
+  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+    o.layers[i] = g_occlusion.Load(int4(q, i, 0));
+  return occlusionInCluster(o, occlusionCluster(q, o.layers[0].y), cluster, rasterOcclusionNone());
+}
+
 // The occlusion pass's result at a fragment: a bilinear upsample of its half-resolution texels,
-// each weighted by how near its distance from the eye is to the fragment's, so nothing comes across
+// each weighted by how near its depth is to the fragment's, so nothing comes across
 // a silhouette; where none is within 1% (a hair's ribbons, thinner than a texel, over each other),
 // the nearest in depth. False where no texel has a surface (the edge of a thin surface over the
 // background) or the pass did not run.
-bool rasterOcclusion(float2 fragCoord, float3 worldPos, out float4 layer0, out float4 layer1)
+// `cluster` is the fragment's own (fragmentCluster): the shadows come back in the order of its list.
+bool rasterOcclusion(float2 fragCoord, float3 worldPos, int cluster, out RasterOcclusion occ)
 {
-  layer0 = float4(1.0);
-  layer1 = float4(1.0);
+  occ = rasterOcclusionNone();
   if(pushConst.occlusionReady == 0)
     return false;
   uint3 size;
   g_occlusion.GetDimensions(size.x, size.y, size.z);
-  const float3 eye = float3(pushConst.frameInfo.viewInv[3].x, pushConst.frameInfo.viewInv[3].y, pushConst.frameInfo.viewInv[3].z);
-  const float  d   = length(worldPos - eye);
+  const float d = max(viewDepth(worldPos), 1e-3);
   // a texel stands for the top-left pixel of its 2x2 block (traceMain): its centre is at +0.25
-  const float2 u    = fragCoord * 0.5 - 0.25;
-  const int2   base = int2(floor(u));
-  const float2 f    = u - float2(base);
-  float4       sum0 = float4(0.0);
-  float4       sum1 = float4(0.0);
-  float        wsum = 0.0;
-  int2         nearest      = int2(-1);
-  float        nearestDelta = 1e30;
+  const float2    u    = fragCoord * 0.5 - 0.25;
+  const int2      base = int2(floor(u));
+  const float2    f    = u - float2(base);
+  RasterOcclusion sum;
+  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
+    sum.layers[i] = float4(0.0);
+  float wsum         = 0.0;
+  int2  nearest      = int2(-1);
+  float nearestDelta = 1e30;
   for(int i = 0; i < 4; i++)
   {
-    const int2 o = int2(i & 1, i >> 1);
-    const int2 q = clamp(base + o, int2(0), int2(size.xy) - 1);
-    const float4 a = g_occlusion.Load(int4(q, 0, 0));
-    if(a.y <= 0.0)
+    const int2  o  = int2(i & 1, i >> 1);
+    const int2  q  = clamp(base + o, int2(0), int2(size.xy) - 1);
+    const float qd = g_occlusion.Load(int4(q, 0, 0)).y;
+    if(qd <= 0.0)
       continue;
-    if(abs(a.y - d) < nearestDelta)
+    if(abs(qd - d) < nearestDelta)
     {
-      nearestDelta = abs(a.y - d);
+      nearestDelta = abs(qd - d);
       nearest      = q;
     }
-    const float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) * saturate(1.0 - abs(a.y - d) / (0.01 * d));
+    const float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) * saturate(1.0 - abs(qd - d) / (0.01 * d));
     if(w <= 0.0)
       continue;
-    sum0 += w * a;
-    sum1 += w * g_occlusion.Load(int4(q, 1, 0));
+    const RasterOcclusion t = occlusionTexel(q, cluster);
+    for(int l = 0; l < RASTER_OCCLUSION_LAYERS; l++)
+      sum.layers[l] += w * t.layers[l];
     wsum += w;
   }
   if(wsum < 1e-3)
   {
     if(nearest.x < 0)
       return false;
-    layer0 = g_occlusion.Load(int4(nearest, 0, 0));
-    layer1 = g_occlusion.Load(int4(nearest, 1, 0));
+    occ = occlusionTexel(nearest, cluster);
     return true;
   }
-  layer0 = sum0 / wsum;
-  layer1 = sum1 / wsum;
+  for(int l = 0; l < RASTER_OCCLUSION_LAYERS; l++)
+    occ.layers[l] = sum.layers[l] / wsum;
   return true;
 }
 
-// The shadow term for light `lightIndex` of the raster light loop: the shadow map's for the shadow
-// light; for the others, the occlusion pass's when it has this fragment, else traced here when the
-// scene has a TLAS, else 1.
-float lightShadow(int lightIndex, GltfLight light, HitState hit, float3 geoNormal, float2 pixel, float2 receiverSlope,
-                  bool haveOcclusion, float4 occ0, float4 occ1)
+// The light cluster of a fragment, for its list of lights (light_clusters.h.slang)
+int fragmentCluster(float2 fragCoord, float3 worldPos)
+{
+  const float2 size = pushConst.frameInfo.imageSize;
+  return lightClusterIndex(fragCoord.x, fragCoord.y, size.x, size.y, viewDepth(worldPos));
+}
+
+// The shadow term for light `lightIndex`, the `place`-th of the fragment's list: the shadow map's for the
+// shadow light; for the others, the occlusion pass's when it has this fragment, else traced here when
+// the scene has a TLAS, else 1. Traced here, the lights past the slots take a ray each.
+float lightShadow(int place, int lightIndex, GltfLight light, HitState hit, float3 geoNormal, float2 pixel, float2 receiverSlope,
+                  bool haveOcclusion, RasterOcclusion occ)
 {
   if(lightIndex == pushConst.frameInfo.shadowLightIndex && light.type == LightType::eLightTypeDirectional)
     return sunShadow(hit.pos, geoNormal, -light.direction, light.angularSizeOrInvRange, pixel, receiverSlope);
   if(pushConst.rtShadowRays <= 0)
     return 1.0;
-  if(haveOcclusion && lightIndex < RASTER_OCCLUSION_LIGHTS)
-    return rasterOcclusionShadow(occ0, occ1, lightIndex);
-  return rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, pushConst.rtShadowRays);
+  if(haveOcclusion)
+    return rasterOcclusionShadow(occ, min(place, RASTER_OCCLUSION_REST));
+  return rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, place < LC_SHADOW_SLOTS ? pushConst.rtShadowRays : 1);
 }
 
 // What occlusion `ao` leaves of a diffuse lobe of `albedo` once the light it blocks bounces back off
@@ -354,6 +371,26 @@ float3 getTransmissionSample(float2 uv, float roughness, float ior)
   return texturesHdr[HDR_OPAQUE_INDEX].SampleLevel(uv, framebufferLod).rgb;
 }
 
+// The environment about a surface at `P` of normal `N` seen along `V`, and the probes' light there where the
+// frame has probes
+RasterIbl rasterIbl(float3 P, float3 N, float3 V)
+{
+  SceneFrameInfo* fi  = pushConst.frameInfo;
+  RasterIbl       ibl;
+  ibl.diffuseEnv      = texturesCube[HDR_DIFFUSE_INDEX];
+  ibl.glossyEnv       = texturesCube[HDR_GLOSSY_INDEX];
+  ibl.ggxLut          = texturesHdr[HDR_LUT_INDEX];
+  ibl.sheenLut        = texturesHdr[HDR_SHEEN_INDEX];
+  ibl.envRotation     = fi.envRotation;
+  ibl.envIntensity    = hasFlag(fi.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment) ? 0.0 : fi.envIntensity;
+  ibl.probes          = pushConst.giProbes != nullptr;
+  ibl.about.light     = giNone();
+  ibl.about.outside   = 1.0;
+  if(ibl.probes)
+    ibl.about = giAround(pushConst.giProbes, float3(fi.viewInv[3].x, fi.viewInv[3].y, fi.viewInv[3].z), P, N, V);
+  return ibl;
+}
+
 #if GLTF_USE_RETROREFLECTION
 // KHR_materials_retroreflection excludes additional lobes -- transmission, clearcoat, and sheen --
 // from the mirrored-V blend: they see the real V and are added back untouched (see the
@@ -385,32 +422,24 @@ float3 bsdfEvalPunctualKhronosMRM(PbrMaterial mat, float3 V, float3 pointToLight
   return (cf - cfBrdf) + lerp(cfBrdf, crBrdf, mat.retroreflection);
 }
 
-float3 evalKhronosIBLMRM(PbrMaterial mat,
-                         float3      V,
-                         SamplerCube diffuseCube,
-                         SamplerCube glossyCube,
-                         Sampler2D   lut,
-                         Sampler2D   sheenLUT,
-                         float4      envRotation,
-                         float       envIntensity,
-                         float       dttThickness,
-                         float3      f_specular_transmission,
-                         bool        haveTransmissionSample,
-                         float3      diffuseOcclusion,
-                         float       specularOcclusion)
+float3 evalRasterIBLMRM(PbrMaterial mat,
+                        float3      V,
+                        RasterIbl   ibl,
+                        float       dttThickness,
+                        float3      f_specular_transmission,
+                        bool        haveTransmissionSample,
+                        float3      diffuseOcclusion,
+                        float       specularOcclusion)
 {
-  float3 cf = evalKhronosIBL(mat, V, diffuseCube, glossyCube, lut, sheenLUT, envRotation, envIntensity, dttThickness,
-                             f_specular_transmission, haveTransmissionSample, diffuseOcclusion, specularOcclusion);
+  float3 cf = evalRasterIBL(mat, V, ibl, dttThickness, f_specular_transmission, haveTransmissionSample, diffuseOcclusion, specularOcclusion);
   if(mat.retroreflection <= 0.0f)
     return cf;
 
   PbrMaterial matBrdf = disableExcludedRetroLobes(mat);
-  float3      cfBrdf  = evalKhronosIBL(matBrdf, V, diffuseCube, glossyCube, lut, sheenLUT, envRotation, envIntensity,
-                                       dttThickness, float3(0.0f), false, diffuseOcclusion, specularOcclusion);
+  float3      cfBrdf  = evalRasterIBL(matBrdf, V, ibl, dttThickness, float3(0.0f), false, diffuseOcclusion, specularOcclusion);
 
   float3 Vp     = reflect(-V, mat.N);
-  float3 crBrdf = evalKhronosIBL(matBrdf, Vp, diffuseCube, glossyCube, lut, sheenLUT, envRotation, envIntensity,
-                                 dttThickness, float3(0.0f), false, diffuseOcclusion, specularOcclusion);
+  float3 crBrdf = evalRasterIBL(matBrdf, Vp, ibl, dttThickness, float3(0.0f), false, diffuseOcclusion, specularOcclusion);
   return (cf - cfBrdf) + lerp(cfBrdf, crBrdf, mat.retroreflection);
 }
 #endif
@@ -641,8 +670,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // The occlusion pass's ambient occlusion and shadows. A blended surface (the prepass does not draw
   // one) traces its own where the pass has nothing; anything else takes none there: the pass covers
   // it but at the edge of a thin surface over the background, and a trace here costs ~60 ms a ray.
-  float4     occ0, occ1;
-  const bool haveOcclusion = rasterOcclusion(input.position.xy, hit.pos, occ0, occ1)
+  RasterOcclusion occ;
+  const int       cluster       = fragmentCluster(input.position.xy, hit.pos);
+  const bool      haveOcclusion = rasterOcclusion(input.position.xy, hit.pos, cluster, occ)
                              || (pushConst.occlusionReady != 0 && material.alphaMode != AlphaMode::eAlphaModeBlend);
 
   // Result
@@ -689,14 +719,18 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   }
 #endif
 
-  // Indirect lighting. Every sky type goes through the same prefiltered cubemaps: the analytic
+  // Indirect lighting. With probes (raster_ibl.h.slang), the light bounced about the scene and of the
+  // sky what gets in; without, the whole sky's, as if outdoors.
+  // Every sky type goes through the same prefiltered cubemaps: the analytic
   // skies are baked into them by EnvBaker and a loaded HDR fills them on load. This used to branch, with a hardcoded hemispherical ambient
   // plus a punctual sun standing in whenever the environment was not an HDR -- which meant raster
   // sky lighting never matched the path tracer, for any sky. There is now one path and no
   // stand-in.
-  if(hasFlag(pushConst.frameInfo.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment))
+  const bool noIndirect =
+      hasFlag(pushConst.frameInfo.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment) && pushConst.giProbes == nullptr;
+  if(noIndirect)
   {
-    // No environment: no indirect lighting. Only punctual/emissive scene lights contribute.
+    // No environment and no probes: no indirect lighting. Only punctual/emissive scene lights contribute.
     // Screen-space transmission is unrelated to the environment (it refracts whatever is behind
     // the surface), so transmissive materials still compose it — matching the Sky/HDR branches.
 #if GLTF_USE_TRANSMISSION
@@ -710,7 +744,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     // diffuse lobes and specular occlusion on the glossy ones (Unreal's AOMultiBounce and
     // GetSpecularOcclusion), instead of one factor over the whole IBL.
     // (an if, not ?:, which evaluates both sides: the rays would be traced anyway)
-    float traced = occ0.x;
+    float traced = occ.layers[0].x;
     if(!haveOcclusion)
       traced = rayTracedOcclusion(hit, pbrMat.N, AO_RADIUS_SURFACE, input.position.xy, pushConst.aoRays);
     // Hair takes none: the rays see its ribbons as solid, where real fibres pass most of the light
@@ -725,16 +759,11 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     // Single-call Khronos split-sum evaluator (matches `pbr.frag:162-228`).
     // Handles diffuse, specular (isotropic/anisotropic), sheen, clearcoat, iridescence,
     // diffuse-transmission volume attenuation, and optional screen-space transmission mixing.
+    const RasterIbl ibl = rasterIbl(hit.pos, hit.geonrm, V);
 #if GLTF_USE_RETROREFLECTION
-    contribution += evalKhronosIBLMRM(pbrMat, V, texturesCube[HDR_DIFFUSE_INDEX], texturesCube[HDR_GLOSSY_INDEX],
-                                      texturesHdr[HDR_LUT_INDEX], texturesHdr[HDR_SHEEN_INDEX],
-                                      pushConst.frameInfo.envRotation, pushConst.frameInfo.envIntensity, dttThickness,
-                                      f_specular_transmission, haveTransmissionSample, diffuseAO, specAO);
+    contribution += evalRasterIBLMRM(pbrMat, V, ibl, dttThickness, f_specular_transmission, haveTransmissionSample, diffuseAO, specAO);
 #else
-    contribution += evalKhronosIBL(pbrMat, V, texturesCube[HDR_DIFFUSE_INDEX], texturesCube[HDR_GLOSSY_INDEX],
-                                   texturesHdr[HDR_LUT_INDEX], texturesHdr[HDR_SHEEN_INDEX], pushConst.frameInfo.envRotation,
-                                   pushConst.frameInfo.envIntensity, dttThickness, f_specular_transmission,
-                                   haveTransmissionSample, diffuseAO, specAO);
+    contribution += evalRasterIBL(pbrMat, V, ibl, dttThickness, f_specular_transmission, haveTransmissionSample, diffuseAO, specAO);
 #endif
 
     // KHR_materials_scatter needs no separate term here: evaluateMaterial() maps it onto the
@@ -744,8 +773,8 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   }
 
   // Ambient occlusion is applied to the indirect lighting only (Khronos pbr.frag), per lobe in the
-  // environment branch above; with no environment, to the screen-space transmission alone.
-  if(hasFlag(pushConst.frameInfo.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment))
+  // branch above; with no indirect light, to the screen-space transmission alone.
+  if(noIndirect)
     contribution *= pbrMat.occlusion;
 
   // Emissive under the clearcoat layer (`pbr.frag:373`).
@@ -756,11 +785,13 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // `bsdfEvaluatePunctualKhronos` (VdotH Schlick + height-correlated Smith + Khronos composite).
   // Intensity is computed once per light at the front-surface position; only the BTDF lobe gets
   // the transmission-ray shift applied internally (intentional fix vs. `pbr.frag:316`).
-  // One past the scene's lights when the sky supplies its own sun, matching the path tracer's
-  // punctualLightCount(); getSkySunLightRaster() returns it for that last index.
-  const int rasterLightCount = pushConst.gltfScene.numLights + (pushConst.frameInfo->rendererSunLight != 0 ? 1 : 0);
-  for(int i = 0; i < rasterLightCount; i++)
+  // The lights that reach the fragment's cluster (LightClusters::cmdBuild). One past the scene's when the
+  // sky supplies its own sun, matching the path tracer's punctualLightCount(): makeSkySunLight()'s.
+  uint*     clusterRow   = pushConst.lightClusters + cluster * LC_STRIDE;
+  const int clusterCount = int(clusterRow[0]);
+  for(int k = 0; k < clusterCount; k++)
   {
+    const int i = int(clusterRow[1 + k]);
     GltfLight light =
         (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(pushConst.frameInfo) : pushConst.gltfScene.lights[i];
     applySkySunLight(light, i, pushConst.frameInfo);  // no-op unless this is the marked sun
@@ -776,7 +807,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     contrib.intensity *= evalIesFactor(pushConst.gltfScene, light, hit.pos);  // EXT_lights_ies
     if(all(contrib.intensity == 0.0))
       continue;
-    contrib.intensity *= lightShadow(i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion, occ0, occ1);
+    contrib.intensity *= lightShadow(k, i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion, occ);
     if(all(contrib.intensity == 0.0))
       continue;
 
@@ -1040,8 +1071,9 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
   // The occlusion pass traced the floor wherever no surface covers it. This pass runs at every
   // pixel under the horizon (its depth is its own), so where the pass has no floor texel the floor
   // is behind the figure, out of sight: it takes no occlusion and traces nothing.
-  float4     occ0, occ1;
-  const bool haveOcclusion = rasterOcclusion(input.position.xy, P, occ0, occ1) || pushConst.occlusionReady != 0;
+  RasterOcclusion occ;
+  const int       cluster       = fragmentCluster(input.position.xy, P);
+  const bool      haveOcclusion = rasterOcclusion(input.position.xy, P, cluster, occ) || pushConst.occlusionReady != 0;
 
   if(hasFlag(fi.flags, SceneFrameInfoFlags::eSceneInfinitePlaneShadowCatcher))
   {
@@ -1064,7 +1096,7 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
   PbrMaterial mat = defaultPbrMaterial(fi.infinitePlaneBaseColor, fi.infinitePlaneMetallic, fi.infinitePlaneRoughness, up, up);
 
   float3 contribution = float3(0.0);
-  if(!hasFlag(fi.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment))
+  if(!hasFlag(fi.flags, SceneFrameInfoFlags::eSceneUseNoEnvironment) || pushConst.giProbes != nullptr)
   {
     // the figure's contact shadow: the floor's environment light occluded within a metre
     HitState floorHit;
@@ -1073,13 +1105,11 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
     floorHit.geonrm         = up;
     floorHit.shadowPos      = P;
     floorHit.offsetDistance = 1e-6 * max(1.0, max(abs(P.x), max(abs(P.y), abs(P.z))));
-    float ao = occ0.x;
+    float ao = occ.layers[0].x;
     if(!haveOcclusion)
       ao = rayTracedOcclusion(floorHit, up, AO_RADIUS_FLOOR, input.position.xy, pushConst.aoRays);
-    contribution += evalKhronosIBL(mat, V, texturesCube[HDR_DIFFUSE_INDEX], texturesCube[HDR_GLOSSY_INDEX],
-                                   texturesHdr[HDR_LUT_INDEX], texturesHdr[HDR_SHEEN_INDEX], fi.envRotation,
-                                   fi.envIntensity, 0.0, float3(0.0), false, aoMultiBounce(ao, mat.baseColor),
-                                   specularOcclusion(saturate(dot(up, V)), ao, mat.roughness.y));
+    contribution += evalRasterIBL(mat, V, rasterIbl(P, up, V), 0.0, float3(0.0), false, aoMultiBounce(ao, mat.baseColor),
+                                  specularOcclusion(saturate(dot(up, V)), ao, mat.roughness.y));
   }
 
   // the floor as a hit for the traced shadows: flat, its rounding bound a float's at that distance
@@ -1089,15 +1119,18 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
   groundHit.geonrm         = up;
   groundHit.shadowPos      = P;
   groundHit.offsetDistance = 1e-6 * max(1.0, max(abs(P.x), max(abs(P.y), abs(P.z))));
-  for(int i = 0; i < lightCount; i++)
+  uint*     clusterRow   = pushConst.lightClusters + cluster * LC_STRIDE;
+  const int clusterCount = int(clusterRow[0]);
+  for(int k = 0; k < clusterCount; k++)
   {
+    const int i     = int(clusterRow[1 + k]);
     GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[i];
     applySkySunLight(light, i, fi);
     LightContrib contrib = singleLightContribution(light, P, up);
     contrib.intensity *= evalIesFactor(pushConst.gltfScene, light, P);
     if(all(contrib.intensity == 0.0))
       continue;
-    contrib.intensity *= lightShadow(i, light, groundHit, up, input.position.xy, float2(0.0), haveOcclusion, occ0, occ1);
+    contrib.intensity *= lightShadow(k, i, light, groundHit, up, input.position.xy, float2(0.0), haveOcclusion, occ);
     if(all(contrib.intensity == 0.0))
       continue;
     const float3 pointToLight =

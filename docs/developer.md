@@ -87,6 +87,9 @@ src/
 ├── renderer_base.hpp           # BaseRenderer: abstract base of the PathTracer and the Rasterizer
 ├── renderer_rasterizer.cpp/hpp # Forward PBR rasterizer (see The rasterizer)
 ├── rendering_mode.hpp          # Which of the two draws
+├── gi_probes.cpp/hpp           # The raster's bounced light: its probes on the device and the passes that update them
+├── gi_schedule.hpp             # ...which of them a frame updates (unit-tested)
+├── light_clusters.cpp/hpp      # The raster's light lists: their table on the device and the pass that fills it
 ├── shadow_fit.hpp              # Where the raster's sun shadow map goes (unit-tested)
 ├── renderer_pathtracer.cpp/hpp # Monte Carlo path tracer (Vulkan ray tracing + ray query)
 ├── renderer_pathtracer_shaders.cpp # Its shaders and pipelines: compiling, the SPIR-V cache, the variants
@@ -294,7 +297,13 @@ shaders/
 ├── gltf_light_ies.h.slang      # EXT_lights_ies: photometric-profile falloff lookup
 ├── gltf_raster.slang           # Rasterizer: vertex, fragment, depth prepass, shadow map, ground
 ├── raster_occlusion.slang      # Rasterizer: its traced occlusion and shadows, at half resolution
-├── raster_rays.h.slang         # ...the rays both of those trace
+├── raster_rays.h.slang         # ...the shadow and occlusion rays both of those trace
+├── scene_rays.h.slang          # ...how much of a ray gets through the scene; the probes' too
+├── raster_ibl.h.slang          # Rasterizer: the light about a surface, from the probes and the environment
+├── gi_probes.h.slang           # Rasterizer: the bounced light's probes, their table and its lookup (unit-tested as C++)
+├── gi_probes.slang             # ...the passes that trace their rays and fold them in
+├── light_clusters.h.slang      # Rasterizer: the view's clusters and which lights reach one (unit-tested as C++)
+├── light_clusters.slang        # ...the pass that lists them
 ├── sky_background.h.slang      # Background (sun-bearing) field for authored skies; shared by both paths
 ├── sky_background.slang        # Rasterizer background pass that draws it
 ├── sky_world.h.slang           # The physical sky round a planet that stands in the scene: the sky a ray sees
@@ -1251,20 +1260,49 @@ what it has of its own is how light is gathered. A frame, in order (`Rasterizer:
 3. **Depth prepass**: opaque and cutout surfaces, with a G-buffer of position and normal, so the main
    pass shades each pixel once.
 4. **Occlusion**: ambient occlusion and the other lights' shadows, traced against the TLAS at half
-   resolution and filtered (`raster_occlusion.slang`).
-5. **Main pass**: every light in turn, plus prefiltered environment cubes. Which list a surface is
-   drawn in follows its material (`MaterialBits`, `SceneGpuView::DrawList`). With a transmitting surface
-   in the scene the opaque image is captured first, for it to refract.
+   resolution and filtered (`raster_occlusion.slang`). The strongest lights of a cluster have a shadow
+   each; the rest share one, so its cost does not grow with their number.
+5. **Main pass**: the lights of the fragment's cluster, plus the [bounced light](#bounced-light) where
+   the frame has probes and the prefiltered environment cubes alone where it has none. Which list a
+   surface is drawn in follows its material (`MaterialBits`, `SceneGpuView::DrawList`). With a
+   transmitting surface in the scene the opaque image is captured first, for it to refract.
 6. **DLSS Super Resolution**, when on, from motion vectors that follow the camera, each instance and
    each deformed vertex ([denoising.md](denoising.md)).
 
-The draws are recorded once and replayed until something changes (`freeRecordCommandBuffer`).
+Before the prepass, `LightClusters` ([`src/light_clusters.hpp`](../src/light_clusters.hpp)) lists the
+lights that reach each cell of a grid over the view, strongest first, for the occlusion and main passes to loop
+over instead of the scene's. How a light is rated, and why the clusters are the size they are, is in
+[`shaders/light_clusters.h.slang`](../shaders/light_clusters.h.slang). A list leaves out only what cannot
+light its cell, or its weakest where more reach it than it holds. A lamp with no range reaches every cell,
+however far, so **a large level's lamps need a range** (`KHR_lights_punctual`) to be culled.
 
-**What it does not draw yet**, all of it the path tracer's alone: bounced light and reflections of the
-scene, emissive meshes as lights, the hair fibre and subsurface models, volumetric haze and shafts,
-clouds, rain, water, the lens and film effects a ray carries, and a planet's sea and ground. Every
-light is looped over at every pixel and nothing is culled on the GPU, so it is not yet fit for a
-large level.
+The draws are recorded once and replayed until something changes (`freeRecordCommandBuffer`). A still
+view stops drawing once its bounced light has settled (`Rasterizer::framesToSettle`).
+
+**What it does not draw yet**, all of it the path tracer's alone: reflections of the
+scene, direct light from emissive meshes, the hair fibre and subsurface models, volumetric haze and
+shafts, clouds, rain, water, the lens and film effects a ray carries, and a planet's sea and ground. No
+geometry is culled, so it is not yet fit for a large level.
+
+### Bounced light
+
+`GiProbes` ([`src/gi_probes.hpp`](../src/gi_probes.hpp)) keeps probes in the air on nested grids around the
+eye, each knowing the light that arrives there from every side, the sky's share of it and how far off the
+walls are. Each frame a set number of them (`rasterGi`) sends a round of rays (`gi_probes.slang`), and what
+a ray meets is lit by the scene's lights and by the probes themselves, so each round adds a bounce. How a
+probe is stored, blended and looked up, and how a wall between it and a surface is told, is in
+[`shaders/gi_probes.h.slang`](../shaders/gi_probes.h.slang).
+
+- **Emissive surfaces light the scene through it**, and only through it: a sign or a strip lamp gives soft
+  light and no sharp shadow, and one much smaller than the probes' spacing flickers. Put a lamp there too.
+- **The environment comes through it as well**: a surface takes the sky by how much of it the probes see, in
+  its reflections too (`raster_ibl.h.slang`), so a closed room is not lit by it. Past the widest grid the
+  environment lights everything, as it does with the probes off.
+- **It follows a change over some rounds**, not at once, and a wall much thinner than the spacing
+  (`rasterGiSpacing`) lets a little light into the corners behind it.
+- Which probes a frame updates is the host's choice (`src/gi_schedule.hpp`): those that just came into a
+  grid first, then the rest in turn.
+- A reflection shows the probes' light, not the scene.
 
 ## Environment Lighting
 

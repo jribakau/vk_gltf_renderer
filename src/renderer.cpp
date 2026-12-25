@@ -2128,8 +2128,9 @@ bool GltfRenderer::updateFrameCounter()
   if(m_stillPaused && m_framesSinceChange >= kPausedStillFrames)
     return false;
   m_framesSinceChange++;
-  // The rasterizer's image is complete after one frame: drawing it again changes nothing, and a
-  // drawn-frame count that stands still is what lets the frame stream idle (frame_stream.cpp). A
+  // The rasterizer's image is complete after one frame, or once its bounced light has settled where it
+  // has probes: drawing it again changes nothing, and a drawn-frame count that stands still is what lets
+  // the frame stream idle (frame_stream.cpp). A
   // dirty scene still draws (the caller ORs this with its dirty flags). Not with DLSS on, whose
   // super-resolution accumulates its jittered frames.
   if(m_resources.settings.renderSystem == RenderingMode::eRasterizer && m_resources.frameCount >= 1)
@@ -2139,8 +2140,9 @@ bool GltfRenderer::updateFrameCounter()
 #else
     const bool dlssActive = false;
 #endif
+    // (the count waits at 1 meanwhile, as below: these frames are no accumulation for its bound to end)
     if(!dlssActive)
-      return false;
+      return m_framesSinceChange <= m_rasterizer.framesToSettle(m_resources);
   }
   // The DLSS frames of a hand-off delay are no part of the accumulation: the count waits at 1 (frame
   // 0 was DLSS's) so the frame bound cannot end the still before it begins. They draw all the same.

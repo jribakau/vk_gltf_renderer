@@ -790,6 +790,28 @@ struct RasterPushConstant
   GltfScene*      gltfScene;                  // GLTF scene
   float3**        prevVertexPositions;          // #DLSS deform motion: per render primitive, its positions as last drawn
   float4x4*       prevRenderNodeObjectToWorld;  // #DLSS instance motion: previous-frame objectToWorld per render node
+  uint*           lightClusters;                // the lights that reach each cluster of the view (light_clusters.h.slang)
+  uint*           giProbes;                     // the probes' bounced light (gi_probes.h.slang); null: none
+};
+
+// The rasterizer's light lists (light_clusters.slang, LightClusters::cmdBuild)
+struct LightClusterPushConstant
+{
+  SceneFrameInfo* frameInfo;
+  GltfScene*      gltfScene;
+  uint*           lightClusters;  // LC_CLUSTERS rows of LC_STRIDE
+};
+
+// The rasterizer's bounced light (gi_probes.slang, GiProbes::cmdUpdate)
+struct GiProbesPushConstant
+{
+  SceneFrameInfo* frameInfo;
+  GltfScene*      gltfScene;
+  uint*           probes;   // the table: GI_HEADER words, then GI_PROBES rows of GI_STRIDE (gi_probes.h.slang)
+  uint*           rays;     // this round's rays: GI_RAYS a probe updated, four floats each
+  uint*           updates;  // the probes this frame updates, by their place in the table
+  float3          eye;      // the cascades stand around it
+  int             round;    // counts the frames, for the rays' turn
 };
 
 
@@ -801,14 +823,17 @@ enum RasterOcclusionBindings
 {
   eRasterOccTlas     = 0,  // the scene's TLAS
   eRasterOccGbuffer  = 1,  // the prepass's G-buffer: world position (xyz, float bits), octahedral normal (w)
-  eRasterOccRaw      = 2,  // the traced texels, two layers (raster_rays.h.slang)
+  eRasterOccRaw      = 2,  // the traced texels, RASTER_OCCLUSION_LAYERS of them (raster_rays.h.slang)
   eRasterOccFiltered = 3,  // the same after the depth-aware filter: what the raster reads
 };
+
+#define RASTER_OCCLUSION_LAYERS 3
 
 struct RasterOcclusionPushConstant
 {
   SceneFrameInfo* frameInfo;
   GltfScene*      gltfScene;
+  uint*           lightClusters;   // as the raster's
   int             aoRays     = 0;  // occlusion rays per texel (0: none)
   int             shadowRays = 0;  // rays per light (0: none)
   int             groundOn   = 0;  // the infinite plane is drawn: texels without a surface trace the floor
