@@ -20,7 +20,7 @@
 //
 // The whole MCP surface for shader-timing work: the GltfRenderer automation members and the
 // three tools that expose them. Loading a scene or an HDR is a parameter, not a tool -- see
-// --scenefile / --hdrfile in main.cpp.
+// --scenefile / --hdrfile in renderer_run.cpp.
 //
 
 #ifdef USE_NVMCP

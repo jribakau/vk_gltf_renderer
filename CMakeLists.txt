@@ -204,7 +204,7 @@ endif()
 # Collect application sources.
 #   CONFIGURE_DEPENDS re-runs configure when files are added/removed under src/.
 #####################################################################################
-file(GLOB EXE_SOURCES CONFIGURE_DEPENDS
+file(GLOB LIB_SOURCES CONFIGURE_DEPENDS
   "src/*.cpp"
   "src/*.hpp"
   "src/*.h"
@@ -213,29 +213,34 @@ file(GLOB EXE_SOURCES CONFIGURE_DEPENDS
 
 # Feature-gated source files: wired in explicitly further down when the
 # corresponding backend is available, so exclude them from the generic glob.
-list(FILTER EXE_SOURCES EXCLUDE REGEX "dlss*")
+list(FILTER LIB_SOURCES EXCLUDE REGEX "dlss*")
 
 
-# main.cpp guards its integration points on USE_NVMCP, so the renderer builds unchanged without it.
+# renderer_run.cpp guards its integration points on USE_NVMCP, so the renderer builds unchanged without it.
 if(NOT NVPRO2_ENABLE_nvmcp)
-  list(FILTER EXE_SOURCES EXCLUDE REGEX "src/mcp_")
+  list(FILTER LIB_SOURCES EXCLUDE REGEX "src/mcp_")
 endif()
 
 # The experimental GPU cloth solver: its source and shader stay out of the build unless asked for;
 # the host (src/fv_host*) guards its integration points on FV_PHYSICS_GPU.
 if(NOT FV_PHYSICS_GPU)
-  list(FILTER EXE_SOURCES EXCLUDE REGEX "fv_physics_gpu")
+  list(FILTER LIB_SOURCES EXCLUDE REGEX "fv_physics_gpu")
 endif()
 
-add_executable(${PROJECT_NAME} ${EXE_SOURCES})
+# The renderer is a library that two programs link: this one, Figure Viewer's render process, whose main()
+# is all it adds, and the game's, which adds this directory to its own build (src/renderer_run.hpp).
+# PUBLIC throughout: both see what the renderer's headers include.
+list(FILTER LIB_SOURCES EXCLUDE REGEX "src/main\\.cpp$")
+set(RENDERER_LIB ${PROJECT_NAME}_lib)
+add_library(${RENDERER_LIB} STATIC ${LIB_SOURCES})
 
 # The host's files hold its commands as lambdas: more sections than an object file allows by default
 if(MSVC)
   file(GLOB FV_HOST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/fv_host*.cpp)
-  set_source_files_properties(${FV_HOST_SOURCES} TARGET_DIRECTORY ${PROJECT_NAME} PROPERTIES COMPILE_OPTIONS /bigobj)
+  set_source_files_properties(${FV_HOST_SOURCES} TARGET_DIRECTORY ${RENDERER_LIB} PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 
-target_link_libraries(${PROJECT_NAME} PRIVATE
+target_link_libraries(${RENDERER_LIB} PUBLIC
   fv_figure
   nvpro2::nvapp
   nvpro2::nvgui
@@ -260,12 +265,12 @@ if(NVPRO2_ENABLE_nvmcp)
     message(FATAL_ERROR "NVPRO2_ENABLE_nvmcp is ON, but the nvpro2::nvmcp target is not available. "
                         "Update nvpro_core2, or configure with -DNVPRO2_ENABLE_nvmcp=OFF.")
   endif()
-  target_link_libraries(${PROJECT_NAME} PRIVATE nvpro2::nvmcp)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_NVMCP)
+  target_link_libraries(${RENDERER_LIB} PUBLIC nvpro2::nvmcp)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC USE_NVMCP)
   # src/frame_stream.cpp serves frames with the cpp-httplib that ships inside cpp-mcp.
   if(TARGET mcp)
     get_target_property(_mcp_includes mcp INTERFACE_INCLUDE_DIRECTORIES)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${_mcp_includes})
+    target_include_directories(${RENDERER_LIB} PUBLIC ${_mcp_includes})
   endif()
 endif()
 
@@ -324,9 +329,9 @@ ExternalProject_Add(libjpeg_turbo
   INSTALL_COMMAND ""
   BUILD_BYPRODUCTS ${TURBOJPEG_LIBRARY}
 )
-add_dependencies(${PROJECT_NAME} libjpeg_turbo)
-target_include_directories(${PROJECT_NAME} PRIVATE ${LIBJPEG_TURBO_SOURCE_DIR}/src)
-target_link_libraries(${PROJECT_NAME} PRIVATE ${TURBOJPEG_LIBRARY})
+add_dependencies(${RENDERER_LIB} libjpeg_turbo)
+target_include_directories(${RENDERER_LIB} PUBLIC ${LIBJPEG_TURBO_SOURCE_DIR}/src)
+target_link_libraries(${RENDERER_LIB} PUBLIC ${TURBOJPEG_LIBRARY})
 # src/gltf_image_loader.cpp decodes a stand-in JPEG smaller with it (loadJpegScaled), and the tests and
 # benchmarks compile that file too; they are made before this point (add_subdirectory(tests) above)
 foreach(_jpeg_user ${PROJECT_NAME}_tests ${PROJECT_NAME}_benchmarks)
@@ -337,18 +342,25 @@ foreach(_jpeg_user ${PROJECT_NAME}_tests ${PROJECT_NAME}_benchmarks)
   endif()
 endforeach()
 
-add_project_definitions(${PROJECT_NAME})
+add_project_definitions(${RENDERER_LIB})
+# The macro names the library, but an installed build keeps its shaders and resources in <executable>_files
+get_target_property(_lib_definitions ${RENDERER_LIB} COMPILE_DEFINITIONS)
+list(TRANSFORM _lib_definitions REPLACE "^TARGET_NAME=.*" "TARGET_NAME=\"${PROJECT_NAME}\"")
+set_target_properties(${RENDERER_LIB} PROPERTIES COMPILE_DEFINITIONS "${_lib_definitions}")
+# ... and what links it reads them in the renderer's headers (utils.hpp)
+list(FILTER _lib_definitions INCLUDE REGEX "^(TARGET_|NVSHADERS_DIR=)")
+target_compile_definitions(${RENDERER_LIB} INTERFACE ${_lib_definitions})
 
 if(USE_DEFAULT_SCENE)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_DEFAULT_SCENE)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC USE_DEFAULT_SCENE)
 endif()
 
 if(FV_PHYSICS_GPU)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE FV_PHYSICS_GPU)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC FV_PHYSICS_GPU)
 endif()
 
 # Generated headers (version.hpp, compiled Slang shaders) live under the build dir.
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/${PROJECT_NAME} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(${RENDERER_LIB} PUBLIC ${CMAKE_BINARY_DIR}/${PROJECT_NAME} ${CMAKE_CURRENT_SOURCE_DIR})
 
 
 #####################################################################################
@@ -491,7 +503,7 @@ source_group("Shaders"          FILES ${SHADER_SRC_SLANG_FILES} ${SHADER_H_FILES
 source_group("Shaders/Compiled" FILES ${GENERATED_SHADER_HEADERS})
 source_group("Shaders/Shared"   FILES ${SHADER_SHARED_SLANG_FILES})
 
-target_sources(${PROJECT_NAME} PRIVATE
+target_sources(${RENDERER_LIB} PRIVATE
   ${GENERATED_SHADER_HEADERS}
   ${SHADER_SRC_SLANG_FILES}
   ${SHADER_H_FILES}
@@ -527,12 +539,12 @@ endif()
 # build and C++ build agree on the backend gate.
 #####################################################################################
 if(DLSS_AVAILABLE)
-  target_link_libraries(${PROJECT_NAME} PRIVATE ngx)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_DLSS)
+  target_link_libraries(${RENDERER_LIB} PUBLIC ngx)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC USE_DLSS)
   if(DLSSNR_AVAILABLE)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE USE_DLSSNR)
+    target_compile_definitions(${RENDERER_LIB} PUBLIC USE_DLSSNR)
   endif()
-  target_sources(${PROJECT_NAME} PRIVATE
+  target_sources(${RENDERER_LIB} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dlss_wrapper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dlss_wrapper.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dlss.cpp
@@ -549,14 +561,14 @@ endif()
 # optional and has those shaders work them out (RASTER_BARYCENTRICS_FROM_POSITION, above). For headless
 # checks in CI, never for a build people use.
 if(USE_SOFTWARE_VULKAN)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_SOFTWARE_VULKAN)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC USE_SOFTWARE_VULKAN)
 endif()
 
 if(USE_DRACO)
   include(cmake/draco.cmake)
   download_draco()
   add_draco()
-  target_compile_definitions(${PROJECT_NAME} PRIVATE USE_DRACO)
+  target_compile_definitions(${RENDERER_LIB} PUBLIC USE_DRACO)
 endif()
 
 download_package(
@@ -566,11 +578,11 @@ download_package(
   LOCATION RapidJSON_SOURCE_DIR
 )
 set(RAPIDJSON_INCLUDE_DIR ${RapidJSON_SOURCE_DIR}/rapidjson-master/include/rapidjson)
-target_include_directories(${PROJECT_NAME} PRIVATE ${RAPIDJSON_INCLUDE_DIR})
+target_include_directories(${RENDERER_LIB} PUBLIC ${RAPIDJSON_INCLUDE_DIR})
 
 
 find_package(WebP REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE webp)
+target_link_libraries(${RENDERER_LIB} PUBLIC webp)
 
 
 #####################################################################################
@@ -584,6 +596,9 @@ download_files(FILENAMES daytime.hdr std_env.hdr)
 #####################################################################################
 # Install / runtime file layout.
 #####################################################################################
+add_executable(${PROJECT_NAME} src/main.cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE ${RENDERER_LIB})
+
 copy_to_runtime_and_install(${PROJECT_NAME}
   DIRECTORIES "${NVSHADERS_DIR}/nvshaders"
   FILES ${NsightAftermath_DLLS} ${Slang_GLSLANG} ${DLSS_DLLS}
@@ -619,7 +634,9 @@ set(CPACK_PACKAGE_VERSION   "${APP_VERSION_STRING}")
 set(CPACK_PACKAGE_VENDOR    "NVIDIA")
 set(CPACK_GENERATOR         "ZIP")
 set(CPACK_PACKAGE_DIRECTORY "${CMAKE_SOURCE_DIR}/_package")
-include(CPack)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)  # not within another program's build
+  include(CPack)
+endif()
 
 
 #####################################################################################

@@ -10,8 +10,9 @@ file **and** this file in the same commit.
 **Survivor's renderer**: the game's fork of Figure Viewer's render process (`develop` at `9c35a95`),
 itself a fork of NVIDIA's Vulkan **ray tracing** renderer for glTF 2.0 scenes, built on
 [nvpro_core2](https://github.com/nvpro-samples/nvpro_core2) with
-[Slang](https://github.com/shader-slang/slang) shaders. It still runs headless, its host (`src/fv_*`)
-driving it over a local protocol.
+[Slang](https://github.com/shader-slang/slang) shaders. Two programs link it (`src/renderer_run.hpp`): the
+game, in a window it drives from C++, and Figure Viewer's headless render process, whose host (`src/fv_*`)
+is driven over a local protocol.
 
 Two render paths draw the same scene, chosen by the `renderSystem` setting (`src/rendering_mode.hpp`):
 
@@ -52,7 +53,7 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
 | What a glTF file brings in | `rs::importGltf` in `src/scene_import_gltf.cpp`; materials in `figure/materials/material_gltf.cpp` |
 | Visualization / debug modes | `enum Visualization` in `shaders/shaderio.h` |
 | Environment types | `enum EnvSystem` in `shaders/shaderio.h` |
-| Command-line / MCP / persisted settings (names, defaults, whether they persist) | `m_settings.add(...)` in `src/renderer*.cpp`, plus `parameterRegistry.add(...)` in `src/main.cpp` |
+| Command-line / MCP / persisted settings (names, defaults, whether they persist) | `m_settings.add(...)` in `src/renderer*.cpp`, plus `parameterRegistry.add(...)` in `src/renderer_run.cpp` and `src/main.cpp` |
 | What a viewport drag does to the camera | `camera_controls::dragMotion` in `src/camera_controls.hpp`; the app's view input in `FvHost::Impl` (`src/fv_host_live.cpp`) |
 | Material extension gates | `MAT_EXT_*` in `shaders/gltf_material_config.h`, `GLTF_USE_*` in `shaders/gltf_eval_config.h` |
 | Host/device structs & layout | `shaders/shaderio.h` + the `*_io.h.slang` / `*_shaderio.h.slang` headers |
@@ -62,6 +63,9 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
 
 ## Source layout (one line each; full map in developer.md)
 
+- `src/renderer_run.*` — one run of the renderer, shared by its two programs: `src/main.cpp`, Figure Viewer's
+  headless render process, and the game's executable, which opens a window (its own repository; it links
+  `vk_gltf_renderer_lib`, every source here but `main.cpp`).
 - `src/renderer*.{cpp,hpp}` — the render backends (`BaseRenderer` → `PathTracer`, `Rasterizer`), plus a
   separate `Silhouette` compute pass, orchestrated by `renderer.cpp` (`GltfRenderer`).
 - `src/scene_retained*`, `src/scene_residency*`, `src/scene_import_gltf.*`, `src/scene_export_gltf.*` —

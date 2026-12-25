@@ -74,7 +74,8 @@ Primary files grouped by subsystem (not an exhaustive listing — treat `src/` a
 
 ```text
 src/
-├── main.cpp                    # Entry point, Vulkan context, CLI parsing
+├── renderer_run.cpp/hpp        # One run of the renderer: CLI parsing, Vulkan context, the application and its elements
+├── main.cpp                    # Figure Viewer's render process: a headless run that adds the stream and the host
 ├── renderer.cpp/hpp            # Main renderer orchestrator (GltfRenderer): attach and detach, the frame
 ├── renderer_settings.cpp       # Its settings: every value the command line, the app and MCP can set
 ├── renderer_environment.cpp    # Its environment: sky, presets, bakes, the HDR panorama, the firefly clamp
@@ -1406,12 +1407,25 @@ the renderer does not model survive a round trip untouched. `GltfRenderer` appli
 the top of the frame *after* the settings-restore hooks have run, so a scene that carries a sky wins
 over the persisted `.ini`.
 
+## Two Programs, One Renderer
+
+Everything but `main.cpp` is a static library, `vk_gltf_renderer_lib`, and a program is a call of `runRenderer`
+(`src/renderer_run.hpp`) with what only that program has: its own parameters, its defaults, its elements.
+
+- **Figure Viewer's render process** (`main.cpp`) runs headless and is driven over the protocol.
+- **The game** (`jribakau/survivor`, `native/game`) adds this directory to its own CMake build, asks for a window and
+  drives the renderer from C++: its element writes the retained scene (`GltfRenderer::hostScene`) and the camera
+  before each frame is recorded, and draws `GltfRenderer::viewportTexture` over the window with its HUD on top.
+  It runs with `--liveWhenStill`, so every frame is the moving view's.
+
+Paths in the CMake files are therefore this project's (`PROJECT_SOURCE_DIR`), never `CMAKE_SOURCE_DIR`.
+
 ## Common Development Workflows
 
 ### Add a command-line parameter
 
 1. Register it once: `m_settings.add(...)` (`SettingsRegistry`) for a renderer setting, or
-   `parameterRegistry.add(...)` in `main.cpp` for an app-level flag.
+   `parameterRegistry.add(...)` in `renderer_run.cpp` for an app-level flag (one only the viewer's process has: `main.cpp`).
 2. Wire it to renderer or app settings.
 3. Nothing to list by hand: it appears in `--help`.
 
@@ -1443,7 +1457,7 @@ Use [RENDERING_ARCHITECTURE.md](RENDERING_ARCHITECTURE.md) as the source of trut
 ### Run under a validator
 
 The app starts the renderer with its own arguments, so a diagnostic run is asked for in the
-environment, read in `main.cpp`:
+environment, read in `renderer_run.cpp`:
 
 - `FV_VVL` turns on the Vulkan validation layer, or GPU-assisted validation, which checks what
   shaders read through descriptors.

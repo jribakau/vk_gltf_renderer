@@ -722,7 +722,7 @@ bool GltfRenderer::loadSceneFile(const std::filesystem::path& filename)
     return false;
 
   // Synchronous: a client needs the scene on the GPU before this returns. A failed load leaves an
-  // empty scene rather than the previous one, and the caller in main.cpp names the file.
+  // empty scene rather than the previous one, and the caller in renderer_run.cpp names the file.
   vkQueueWaitIdle(m_app->getQueue(0).queue);
   m_loadPipeline.clear();
   cleanupScene(/*keepImagesForReuse=*/true);

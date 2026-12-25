@@ -1182,7 +1182,9 @@ PathTracer::VariantKey PathTracer::targetVariantKey(const Resources& resources) 
       resources.settings.optimalShader,
       // DLSS's frames, and DLSS-RR's still's, which gather RR's guides
       dlssVariantFrame(),
-      resources.currentFeatureSet.has(nvvkgltf::SceneFeatureSet::eDlssGuide),
+      // which take the guides with them: the feature says what the frame being drawn needs, and while the
+      // rasterizer draws that is none
+      dlssVariantFrame() || resources.currentFeatureSet.has(nvvkgltf::SceneFeatureSet::eDlssGuide),
       resources.settings.optimalShader ? resources.currentFeatureSet : nvvkgltf::SceneFeatureSet{},
 #if defined(USE_DLSS)
       m_dlss ? static_cast<int>(m_dlss->getTransparencyMode()) : 0,

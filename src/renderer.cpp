@@ -115,7 +115,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   m_resources.instance = app->getInstance();
   m_resources.app      = app;
 
-  // VK_EXT_memory_budget is asked for as an optional extension (main.cpp), so a device that has it
+  // VK_EXT_memory_budget is asked for as an optional extension (renderer_run.cpp), so a device that has it
   // has it enabled: deviceMemoryBudget() may chain its query then
   {
     uint32_t count = 0;

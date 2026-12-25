@@ -5,7 +5,7 @@ agent measure the cost of a shader or render-configuration change against the ru
 
 It is scoped to that one job: load what you want to measure, change the configuration, measure.
 There is no scene editing and no asset authoring — the whole feature is
-`src/mcp_timing.{cpp,hpp}` plus a handful of lines in `main.cpp`.
+`src/mcp_timing.{cpp,hpp}` plus a handful of lines in `renderer_run.cpp`.
 
 ## Enable it
 
@@ -47,7 +47,7 @@ Loading is not a tool: set `scenefile` or `hdrfile` and it loads. Those paramete
 `nvpro_set_parameters` alike. Both loads run synchronously on the application thread — the parse
 and the Vulkan resource creation complete before the write returns. On failure the load leaves an
 empty scene / no HDR (rather than silently continuing on the previous asset) and the callback in
-`main.cpp` logs a warning naming the offending file, so a benchmark or agent cannot mistake stale
+`renderer_run.cpp` logs a warning naming the offending file, so a benchmark or agent cannot mistake stale
 output for a successful swap. `nvpro_set_parameters` still reports the write itself as successful.
 
 Everything else comes from nvmcp for free: reading and writing parameters, logs, application

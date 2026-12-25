@@ -106,7 +106,7 @@ public:
 
   /// Load a file into the retained scene, as a prop's model goes. False on any failure (empty path,
   /// no such file, a load error). Callers that replace a scene at runtime tear down first: see
-  /// `loadSceneFile`. Startup in `main.cpp` runs before any scene exists and can call this directly.
+  /// `loadSceneFile`. Startup in `renderer_run.cpp` runs before any scene exists and can call this directly.
   bool createScene(const std::filesystem::path& sceneFilename);
   void placeCameraFromFile(const tinygltf::Model& model);
   void createHDR(const std::filesystem::path& hdrFilename);
@@ -353,6 +353,9 @@ public:
   // The tonemapped output and its size, for the headless frame stream (src/frame_stream.hpp). The
   // image is in VK_IMAGE_LAYOUT_GENERAL once onRender() has recorded the frame.
   VkImage    tonemappedImage() const { return m_resources.gBuffers.getColorImage(Resources::eImgTonemapped); }
+  // The same image for a program that shows it in its own window: ImGui draws it, under the program's
+  // overlays (made again on a resize, so ask each frame)
+  const nvapp::ImTexture& viewportTexture() const { return m_resources.tonemappedUi; }
   // What a display is shown (FramePresent): the HDR image while frames are HDR, else the SDR image
   VkImage  presentImage() const;
   VkFormat presentFormat() const;
