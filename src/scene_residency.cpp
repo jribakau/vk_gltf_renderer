@@ -3491,7 +3491,7 @@ SyncResult Residency::replace(RetainedScene& scene)
   clear();
   m_imageCounts     = {};
   SyncResult result = sync(scene);
-  result.dlssReset  = true;
+  result.replaced   = true;
   result.changed    = true;
   return result;
 }
@@ -3570,8 +3570,7 @@ SyncResult Residency::sync(RetainedScene& scene)
     return result;
   // what follows overwrites rows, streams, BLASes and the TLAS the frames in flight may still read
   m_gpu.barrier(GpuBarrier::eFrameToWrite);
-  // an appearance change motion vectors can't describe
-  result.dlssReset = !changes.materials.empty() || !changes.lights.empty();
+  result.appearanceEdited = !changes.materials.empty() || !changes.lights.empty();
   // motion: what moved last sync was drawn where it is now, and positions written last sync are
   // copied before anything writes them again
   for(uint32_t slot : m_movedLast)

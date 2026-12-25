@@ -1416,7 +1416,8 @@ Everything but `main.cpp` is a static library, `vk_gltf_renderer_lib`, and a pro
 - **The game** (`jribakau/survivor`, `native/game`) adds this directory to its own CMake build, asks for a window and
   drives the renderer from C++: its element writes the retained scene (`GltfRenderer::hostScene`) and the camera
   before each frame is recorded, and draws `GltfRenderer::viewportTexture` over the window with its HUD on top.
-  It runs with `--liveWhenStill`, so every frame is the moving view's.
+  It runs with `--liveWhenStill`, so every frame is the moving view's, and without `--dlssResetOnEdit`; it says
+  when a frame is another shot (`GltfRenderer::cameraCut`).
 
 Paths in the CMake files are therefore this project's (`PROJECT_SOURCE_DIR`), never `CMAKE_SOURCE_DIR`.
 
@@ -1588,7 +1589,7 @@ decode once begun holds its own copy (`HeldImageSource`). Each material slot own
 (`MaterialCache::convertOne` at its start), so a material edit uploads its row and span only; a span
 that finds no room below the uint16 limit repacks every span once, and one that still doesn't fit is
 drawn without its textures, logged as `Retained scene: the texture-info table is full`. A material
-or light edit resets DLSS (`SyncResult::dlssReset`).
+or light edit resets DLSS where the `dlssResetOnEdit` setting says so (`SyncResult::dropsDlssHistory`).
 
 A mesh an entity skins, or a mesh with morph targets, is deformed for that entity: its drawer owns
 the output streams the morph pass and then the skin pass write (through

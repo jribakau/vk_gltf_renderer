@@ -131,6 +131,28 @@ float eyeFor(std::initializer_list<std::pair<float, uint32_t>> tones, float expo
   return reading ? A::adaptationFor(*reading, A::kEye) : 0.0F;
 }
 
+// Over a cut the last view's exposure holds until the new one is read, and that reading is taken at once
+TEST(ExposureAdapt, ACutTakesTheNewViewAtOnce)
+{
+  A::State state;
+  state.step(1.0F, A::kEye);
+  EXPECT_FLOAT_EQ(state.stops, 0.0F);  // nothing read yet
+  state.take(6.0F);
+  EXPECT_FLOAT_EQ(state.stops, 6.0F);  // the first is taken at once
+  state.take(-2.0F);
+  state.step(1.0F / 60.0F, A::kEye);
+  EXPECT_GT(state.stops, 5.0F);  // and the next eased into
+  const float before = state.stops;
+  state.cut();
+  state.step(1.0F / 60.0F, A::kEye);
+  EXPECT_FLOAT_EQ(state.stops, before);
+  state.take(1.0F);
+  EXPECT_FLOAT_EQ(state.stops, 1.0F);
+  state.take(3.0F);
+  state.step(1.0F / 60.0F, A::kEye);
+  EXPECT_LT(state.stops, 1.2F);  // eased again after it
+}
+
 TEST(ExposureAdapt, AnEyeSeesANightByTheTorchAndNotWithoutIt)
 {
   // a moonlit field, some 20 stops under the day (0.3 lux against 1e5), its grass a stop either way:

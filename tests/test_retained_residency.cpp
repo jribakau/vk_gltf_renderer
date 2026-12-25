@@ -174,7 +174,8 @@ TEST(RetainedResidency, AFreshSceneNumbersItsInstancesInDocumentOrder)
   FakeGpuBackend   gpu;
   Residency        residency(gpu);
   const SyncResult r = residency.replace(scene);
-  EXPECT_TRUE(r.changed && r.dlssReset && r.drawListChanged);
+  EXPECT_TRUE(r.changed && r.replaced && r.drawListChanged);
+  EXPECT_TRUE(r.dropsDlssHistory(false));  // another scene, whatever the setting
   expectClean(scene, residency, gpu);
 
   const std::vector<DrawItem> items = scene.drawItems();
@@ -415,7 +416,7 @@ TEST(RetainedResidency, AMoveRewritesTheRowsOfWhatMoved)
   const SyncResult r = residency.sync(scene);
   EXPECT_TRUE(r.changed);
   EXPECT_FALSE(r.drawListChanged);
-  EXPECT_FALSE(r.dlssReset);  // motion vectors describe a move
+  EXPECT_FALSE(r.dropsDlssHistory(true));  // motion vectors describe a move
   expectClean(scene, residency, gpu);
   EXPECT_EQ(gpu.tlas(residency.tlas())->rows[1].transform[0][3], 1.f);  // the child moved with its parent
   EXPECT_EQ(gpu.tlas(residency.tlas())->rows[2].transform[0][3], 0.f);
@@ -451,7 +452,7 @@ TEST(RetainedResidency, CopiesMovedAsManyAsBeforeMoveTheirRowsOnly)
   const SyncResult r = residency.sync(scene);
   EXPECT_TRUE(r.changed);
   EXPECT_FALSE(r.drawListChanged);
-  EXPECT_FALSE(r.dlssReset);  // motion vectors describe it
+  EXPECT_FALSE(r.dropsDlssHistory(true));  // motion vectors describe it
   expectClean(scene, residency, gpu);
   EXPECT_EQ(residency.instanceHighWater(), 3u);
   EXPECT_EQ(residency.primHighWater(), prims);
@@ -3026,7 +3027,9 @@ TEST(RetainedResidency, AMaterialEditMovesItsTexturesListsAndFlags)
   gpu.beginFrame();
   const SyncResult r = residency.sync(scene);
   EXPECT_TRUE(r.changed && r.drawListChanged);
-  EXPECT_TRUE(r.dlssReset);  // an appearance change motion vectors can't describe
+  EXPECT_TRUE(r.appearanceEdited);  // which motion vectors can't describe
+  EXPECT_TRUE(r.dropsDlssHistory(true));
+  EXPECT_FALSE(r.dropsDlssHistory(false));
   expectClean(scene, residency, gpu);
   EXPECT_EQ(residency.textureSlot((*table)[0].texture, {}, true), -1);
   EXPECT_TRUE(gpu.textureDescriptors().at(uint32_t(before)));  // not yet: a frame in flight may sample it
@@ -3119,6 +3122,27 @@ TEST(RetainedResidency, LightsFollowTheirEntities)
   std::memcpy(packed, gpu.bytesAt(gpu.bufferAddress(residency.lightTable()), sizeof(packed)).data(), sizeof(packed));
   EXPECT_EQ(packed[0].position, glm::vec3(0.f, 5.f, 0.f));
   EXPECT_EQ(packed[1].intensity, 0.f);
+
+  // a light moved or hidden is a move, and a light more is another entity; a light's own values are an edit of the look
+  scene.setLocal(sun, {});
+  gpu.beginFrame();
+  EXPECT_FALSE(residency.sync(scene).appearanceEdited);
+  const LightId   bulb   = scene.entity(lamp)->light;
+  tinygltf::Light dimmed = scene.light(bulb)->payload;
+  dimmed.intensity       = 5.0;
+  scene.setLight(bulb, dimmed);
+  gpu.beginFrame();
+  const SyncResult edited = residency.sync(scene);
+  EXPECT_TRUE(edited.changed && edited.appearanceEdited);
+  EXPECT_TRUE(edited.dropsDlssHistory(true));
+  EXPECT_FALSE(edited.dropsDlssHistory(false));
+  lightEntity(scene, "point", 900.0);  // a muzzle flash
+  gpu.beginFrame();
+  const SyncResult flash = residency.sync(scene);
+  EXPECT_TRUE(flash.changed);
+  EXPECT_FALSE(flash.dropsDlssHistory(true));
+  EXPECT_EQ(residency.lightCount(), 3u);
+  expectClean(scene, residency, gpu);
 }
 
 // The emissive table holds the shown emitters' triangles under their instance and prim slots, and

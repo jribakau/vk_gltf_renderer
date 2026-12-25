@@ -165,6 +165,8 @@ struct Settings
   // while the view stands, never a still, so the loop never idles and a moving frame's time can be
   // read standing
   bool liveWhenStill = false;
+  // DLSS starts its history again when a light or a material is edited (rs::SyncResult::dropsDlssHistory)
+  bool dlssResetOnEdit = true;
   // Sun position as the UI and the command line express it. Resources::sunDirection stays the
   // single source of truth; these are kept in sync with it both ways (see syncSunAngles).
   float sunAzimuth   = 180.0f;  // degrees, compass bearing: 0 = north, 90 = east (SkySun::setAngles)

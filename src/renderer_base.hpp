@@ -49,6 +49,9 @@ public:
   // see docs/denoising.md.
   virtual void notifyDlssContentReset(Resources& resources) {};
 
+  // The frame about to be drawn is another shot (GltfRenderer::cameraCut): what this renderer keeps by the
+  // pixel from the frames before is of another view
+  virtual void onCameraCut(Resources& resources) { notifyDlssContentReset(resources); }
 
   //---
   // Returns false only when a from-file compile was requested and the Slang compile failed. The

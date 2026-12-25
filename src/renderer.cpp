@@ -1154,7 +1154,12 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     }
 
     // Update the scene frame information uniform buffer
-    const glm::mat4          viewProj = m_cameraManip->getPerspectiveMatrix() * m_cameraManip->getViewMatrix();
+    const glm::mat4 viewProj = m_cameraManip->getPerspectiveMatrix() * m_cameraManip->getViewMatrix();
+    if(std::exchange(m_cameraCut, false))
+    {
+      m_prevMVP = viewProj;  // the camera was always here
+      activeRenderer().onCameraCut(m_resources);
+    }
     const VkExtent2D         gbufSize = m_resources.gBuffers.getSize();
     const glm::quat          envRot   = m_resources.settings.envRotationQuat();  // normalised
     shaderio::SceneFrameInfo finfo{
@@ -2095,6 +2100,13 @@ void GltfRenderer::resetFrame(bool sceneChanged)
   m_framesSinceChange    = 0;
   if(sceneChanged)
     m_resources.sceneChanges++;
+}
+
+void GltfRenderer::cameraCut()
+{
+  m_cameraCut = true;
+  m_exposureAdapt.cut();
+  resetFrame(/*sceneChanged=*/false);  // drawn even if the new view is the old one
 }
 
 //--------------------------------------------------------------------------------------------------

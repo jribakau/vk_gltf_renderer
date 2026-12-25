@@ -356,6 +356,11 @@ public:
   // The same image for a program that shows it in its own window: ImGui draws it, under the program's
   // overlays (made again on a resize, so ask each frame)
   const nvapp::ImTexture& viewportTexture() const { return m_resources.tonemappedUi; }
+  // The next frame drawn is another shot: call it with the camera's new place, before the frame. Nothing the
+  // last view gathered is blended into it: DLSS's history, the motion of the camera, the path tracer's light
+  // records, the exposure adapted to it. A move, however fast, is no cut: motion vectors describe it. What is
+  // kept in the world's own space (bounced light, the bounce cache) stays, as it is as true from anywhere.
+  void cameraCut();
   // What a display is shown (FramePresent): the HDR image while frames are HDR, else the SDR image
   VkImage  presentImage() const;
   VkFormat presentFormat() const;
@@ -620,6 +625,8 @@ private:
   void destroyResources();
   // Restarts the accumulation. `sceneChanged`: for something other than the camera (Resources::sceneChanges)
   void resetFrame(bool sceneChanged = true);
+  // The one of the two that draws, by the renderSystem setting
+  BaseRenderer& activeRenderer();
   void silhouette(VkCommandBuffer cmd);
   bool overlaysShown() const;
   bool tonemap(VkCommandBuffer cmd);
@@ -940,6 +947,7 @@ private:
   TimelinePipeline m_loadPipeline;
 
   glm::mat4 m_prevMVP{1.f};  // Previous MVP matrix for motion vectors
+  bool      m_cameraCut = false;  // cameraCut(), until a frame is drawn
 
   VkCommandPool m_transientCmdPool{};  // Command pool for transient command buffers
 

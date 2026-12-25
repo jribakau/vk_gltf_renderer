@@ -89,6 +89,7 @@ public:
   const VkDescriptorImageInfo* handoffImage(const Resources& resources) const;
   void                         onSceneInvalidated(Resources& resources) override;
   void                         notifyDlssContentReset(Resources& resources) override;
+  void                         onCameraCut(Resources& resources) override;
 
   void updateDlssResources(VkCommandBuffer cmd, Resources& resources);
   // `shownResult`: the result slot is the image shown (eImgRendered) even while the light groups keep

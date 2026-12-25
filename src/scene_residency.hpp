@@ -174,7 +174,13 @@ struct SyncResult
   bool tlasHandleChanged = false;  // the TLAS was recreated (capacity grew)
   bool verticesWritten   = false;  // a mesh's vertices were uploaded again, or a deform pass ran
   bool featuresChanged   = false;
-  bool dlssReset         = false;  // a scene replace, or a material or light edited
+  bool replaced          = false;  // another scene in this one's place
+  bool appearanceEdited  = false;  // a material or a light edited: what motion vectors can't describe
+
+  // Whether DLSS starts its history again: always for another scene; for an edit when `onEdit`, the
+  // dlssResetOnEdit setting. Without it the network follows the change over a few frames, as it does a
+  // light that moves, and the rest of the picture keeps what it had gathered.
+  bool dropsDlssHistory(bool onEdit) const { return replaced || (onEdit && appearanceEdited); }
 };
 
 // A joint's normal matrix: its cofactors, on the determinant's side. The inverse transpose over the same

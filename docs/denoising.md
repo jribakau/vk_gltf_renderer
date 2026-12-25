@@ -475,13 +475,23 @@ rotation moves the environment. See the `calculateMotionVector` overload comment
   the ray's subpixel offset, never baked into `viewProjMatrix` / `prevMVP`; NGX de-jitters via `InJitterOffset` (negated in
   `src/dlss_wrapper.cpp`).
 - Temporal history is **intentionally not reset on camera motion.** `InReset` is only for
-  discontinuities (resize, preset/quality change, re-enable, and a material/light property write via
-  `BaseRenderer::notifyDlssContentReset()`, after a sync that says so (`SyncResult::dlssReset`)) via `Dlss::notifyReset` /
-  `m_forceResetUntilFrame`. Do not reset on dolly/pan — it discards accumulation and adds noise
+  discontinuities (resize, preset/quality change, re-enable, another scene, a camera cut, and a material/light
+  property write, below) via `Dlss::notifyReset` / `m_forceResetUntilFrame`. Do not reset on dolly/pan — it discards accumulation and adds noise
   without fixing MV correctness. Node-transform-only changes are deliberately excluded from this
   reset — those are already correctly handled by instance motion vectors (see "Instance (node)
   motion" above); only *appearance* discontinuities (texture/material content changing at a
   stationary surface, which motion vectors can't describe) need a full history discard.
+- **A light or material edit resets by choice.** `SyncResult::dropsDlssHistory` decides, by the `dlssResetOnEdit`
+  setting. On, the default and what an editor wants, the edit shows whole in the next frame, which is a noisy one.
+  Off, as the game runs, the history stays and the network follows the change over a few frames: a flickering
+  lamp or a muzzle flash would otherwise throw away the whole picture each time it changed. Another scene
+  resets either way.
+- **A camera cut is said, not guessed.** `GltfRenderer::cameraCut()` marks the next drawn frame as another shot.
+  It resets DLSS and takes the camera's own motion out of that frame's vectors, drops the path tracer's
+  per-pixel light records (`BaseRenderer::onCameraCut`), and has the adapting exposure take its first reading of
+  the new view at once (`exposure_adapt::State::cut`). That reading arrives once its frame has left the GPU, so the first
+  frame or two show the last shot's exposure. What is kept in world space (the bounce cache, the
+  rasterizer's probes) stays.
 - **A drawn frame that skips `evaluate()` drops the history.** `GltfRenderer` counts the frames it
   draws (`Resources::drawnFrameCount`), and `Dlss::evaluate` resets when the drawn frame before it
   did not evaluate: DLSS was off, a pipeline compile skipped the frame, or the still's denoiser

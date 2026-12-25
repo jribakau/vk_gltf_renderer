@@ -98,6 +98,10 @@ GltfRenderer::GltfRenderer(nvutils::ParameterRegistry* paramReg, const nvutils::
                           "begins and the loop never idles, so a moving frame's time can be read standing",
                   .callbackSuccess = restartStill},
                  &m_resources.settings.liveWhenStill, Persist::eNo);
+  m_settings.add({"dlssResetOnEdit",
+                  "DLSS starts its history again when a light or a material is edited: an editor's, whose change shows whole at "
+                  "once. Off, it keeps it and follows the change over a few frames, for a game whose lights flicker and flash"},
+                 &m_resources.settings.dlssResetOnEdit, Persist::eNo);
   // Persisted. Headless and scripted runs neither read nor write the ini, so they can't change what
   // the next session plays.
   m_settings.add(

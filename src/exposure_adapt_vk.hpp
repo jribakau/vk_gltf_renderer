@@ -46,8 +46,12 @@ public:
   // this frame's slot; `out` the tone mapper's output, which its passes' descriptors name
   void cmdMeter(VkCommandBuffer cmd, Resources& resources, const VkDescriptorImageInfo& image, const VkDescriptorImageInfo& out, VkExtent2D size);
 
+  // The next frame is another shot (GltfRenderer::cameraCut): the frames already metered are of the last
+  // one, and the first reading of the new one is taken at once. It comes a frame in flight or two later.
+  void cut();
+
   // The stops the exposure is opened by now (closed: negative)
-  float stops() const { return m_stops; }
+  float stops() const { return m_state.stops; }
 
 private:
   struct Slot
@@ -61,8 +65,6 @@ private:
   bool                                  m_eye = false;
   nvvk::Buffer                          m_readback;
   std::vector<Slot>                     m_slots;
-  float                                 m_stops  = 0.0F;  // the adaptation now
-  float                                 m_target = 0.0F;  // and what the last reading asked for
-  bool                                  m_have   = false;
+  exposure_adapt::State                 m_state;
   std::chrono::steady_clock::time_point m_last{};
 };

@@ -589,6 +589,12 @@ void PathTracer::notifyDlssContentReset(Resources& /*resources*/)
 #endif
 }
 
+void PathTracer::onCameraCut(Resources& resources)
+{
+  notifyDlssContentReset(resources);
+  m_lightReuseLastOn = false;  // the light records are each pixel's of the last view
+}
+
 void PathTracer::updateDlssResources(VkCommandBuffer cmd, Resources& resources)
 {
 #if defined(USE_DLSS)

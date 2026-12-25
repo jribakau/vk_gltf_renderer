@@ -30,9 +30,7 @@ void ExposureAdapt::update(Resources& resources)
   m_last = now;
   if(!on())
   {
-    m_have   = false;
-    m_stops  = 0.0F;
-    m_target = 0.0F;
+    m_state                 = {};
     resources.exposureAdapt = 1.0F;
     return;
   }
@@ -50,16 +48,19 @@ void ExposureAdapt::update(Resources& resources)
       {
         // (the bins were counted about mid grey at the exposure of then: from mid grey at the one of now)
         const float exposure = resources.shownTonemapper(false).exposure;
-        m_target = exposure_adapt::adaptationFor(*reading + std::log2(std::max(exposure, 1e-30F) / std::max(s.exposure, 1e-30F)), tuning());
-        if(!m_have)
-          m_stops = m_target;
-        m_have = true;
+        m_state.take(exposure_adapt::adaptationFor(*reading + std::log2(std::max(exposure, 1e-30F) / std::max(s.exposure, 1e-30F)), tuning()));
       }
     }
   }
-  if(m_have)
-    m_stops = exposure_adapt::eased(m_stops, m_target, seconds, tuning());
-  resources.exposureAdapt = std::exp2(m_stops);
+  m_state.step(seconds, tuning());
+  resources.exposureAdapt = std::exp2(m_state.stops);
+}
+
+void ExposureAdapt::cut()
+{
+  m_state.cut();
+  for(Slot& slot : m_slots)
+    slot.metered = false;
 }
 
 void ExposureAdapt::cmdMeter(VkCommandBuffer cmd, Resources& resources, const VkDescriptorImageInfo& image, const VkDescriptorImageInfo& out, VkExtent2D size)

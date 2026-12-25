@@ -145,4 +145,27 @@ inline float eased(float current, float target, float seconds, const Tuning& t =
   return target + (current - target) * std::exp(-std::max(seconds, 0.0F) / tau);
 }
 
+// The adaptation as it stands, from reading to reading
+struct State
+{
+  float stops  = 0.0F;   // the exposure is opened by now (closed: negative)
+  float target = 0.0F;   // and what the last reading asked for
+  bool  have   = false;  // a reading of this view is in: the first is taken at once, not eased into
+
+  void take(float asked)
+  {
+    target = asked;
+    if(!have)
+      stops = target;
+    have = true;
+  }
+  void step(float seconds, const Tuning& t)
+  {
+    if(have)
+      stops = eased(stops, target, seconds, t);
+  }
+  // Another view: this one's exposure holds until that one's first reading, which is taken at once
+  void cut() { have = false; }
+};
+
 }  // namespace exposure_adapt

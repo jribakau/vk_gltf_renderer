@@ -665,6 +665,13 @@ bool GltfRenderer::syncRetainedScene(VkCommandBuffer cmd)
   return afterRetainedSync(result);
 }
 
+BaseRenderer& GltfRenderer::activeRenderer()
+{
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer)
+    return m_pathTracer;
+  return m_rasterizer;
+}
+
 // What a retained sync's result asks of the renderers; true when the frame changed
 bool GltfRenderer::afterRetainedSync(const rs::SyncResult& result)
 {
@@ -677,13 +684,8 @@ bool GltfRenderer::afterRetainedSync(const rs::SyncResult& result)
     refreshEntitySelection();
     refreshEntityHover();
   }
-  if(result.dlssReset)
-  {
-    if(m_resources.settings.renderSystem == RenderingMode::ePathtracer)
-      m_pathTracer.notifyDlssContentReset(m_resources);
-    else
-      m_rasterizer.notifyDlssContentReset(m_resources);
-  }
+  if(result.dropsDlssHistory(m_resources.settings.dlssResetOnEdit))
+    activeRenderer().notifyDlssContentReset(m_resources);
   m_texturesMoved = m_texturesMoved || result.imagesMoved;
   return result.changed && !result.samePicture;
 }
