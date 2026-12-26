@@ -274,6 +274,35 @@ TEST(GiProbes, AChangedLightIsTakenUpAtOnceAndAnUnevenOneIsAveraged)
   EXPECT_LT(high, 5.0F);
 }
 
+// A probe among buildings: of the lamps its rounds pick from, which all send alike, a tenth reach it. It must
+// come to hold a tenth of their light. What is far brighter than the rest is still cut.
+TEST(GiProbes, ALampFewPicksGetToIsNotLost)
+{
+  std::mt19937                          rng(11);
+  std::uniform_real_distribution<float> u(0.0F, 1.0F);
+  double                                sum    = 0.0;
+  const int                             probes = 200;
+  for(int p = 0; p < probes; p++)
+  {
+    Held probe;
+    for(int i = 0; i < 300; i++)
+    {
+      vec3 now(0.02F);  // what bounces about besides
+      for(int k = 0; k < GI_GLOWS; k++)
+        now += giCapped(vec3(u(rng) < 0.1F ? 1.0F : 0.0F), probe.count > 0.0F ? probe.mean : 0.0F) / float(GI_GLOWS);
+      probe.round(now.x);
+    }
+    sum += double(probe.mean) / probes;
+  }
+  EXPECT_NEAR(sum, 0.12, 0.015);
+
+  EXPECT_EQ(giCapped(vec3(50.0F, 5.0F, 0.0F), 0.0F), vec3(50.0F, 5.0F, 0.0F));  // it holds nothing yet
+  EXPECT_EQ(giCapped(vec3(50.0F, 5.0F, 0.0F), 1.0F), vec3(50.0F, 5.0F, 0.0F));
+  const vec3 cut = giCapped(vec3(5000.0F, 500.0F, 0.0F), 1.0F);
+  EXPECT_NEAR(cut.x, GI_BRIGHTEST_RAY, 1.0e-3F);
+  EXPECT_NEAR(cut.y, GI_BRIGHTEST_RAY / 10.0F, 1.0e-3F);  // its colour kept
+}
+
 // Light that bounces about a room of albedo 0.8: each round brings what the last one held
 TEST(GiProbes, TheBouncesOfALightAddUpInAFewDozenRounds)
 {
