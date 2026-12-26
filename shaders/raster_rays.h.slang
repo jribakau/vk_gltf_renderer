@@ -55,14 +55,15 @@ float2 vogelDisk(int i, int n, float phi)
 // GltfLight.radius) or the sun's disc (directional: its angular size), a disk turned per pixel and
 // frame, so the penumbra is the one the path tracer gives. From the hit's terminator-safe point,
 // stepped off the surface on the light's side by the hit's own rounding bound.
-float rayTracedShadow(int lightIndex, GltfLight light, HitState hit, float3 geoNormal, float2 pixel, int rays)
+// `reach`: how far along a directional light's rays anything counts
+float rayTracedShadow(int lightIndex, GltfLight light, HitState hit, float3 geoNormal, float2 pixel, int rays, float reach = 1e30)
 {
   float3 toLight;
   float  maxT, tanHalf;
   if(light.type == LightType::eLightTypeDirectional)
   {
     toLight = -light.direction;
-    maxT    = 1e30;
+    maxT    = reach;
     tanHalf = tan(0.5 * light.angularSizeOrInvRange);
   }
   else

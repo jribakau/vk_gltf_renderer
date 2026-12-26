@@ -161,8 +161,9 @@ void populateShaderMaterial(shaderio::GltfShadeMaterial& dstMat, const fv::mat::
   // Spec range is (0, +inf); clamp out-of-range values to FLT_MAX (= no attenuation) on the CPU
   // so shaders can skip the branch and rely on division by FLT_MAX giving ~0 extinction.
   dstMat.attenuationDistance = (volume.attenuationDistance > 0.0f) ? volume.attenuationDistance : FLT_MAX;
-  // (no thickness map: a surface is thin-walled or a volume by thicknessFactor alone, and no shader
-  // samples the map; the material keeps it, for export)
+  // (the rasterizer's alone: it can't measure the way through. The path tracer takes a surface as thin-walled
+  // or a volume by thicknessFactor, and measures)
+  handleTexture(dstMat.thicknessTexture, volume.thicknessMap);
 #endif
 
 #if MAT_EXT_CLEARCOAT

@@ -1299,8 +1299,23 @@ To see the light apart, `dbgVisualization` has views of the lamps' share, the bo
 how many frames a pixel has added up, and the probes (`enum Visualization`). DLSS alters what the last three
 show, so read their values with `dlssQuality` off.
 
+**People** ([`shaders/raster_character.h.slang`](../shaders/raster_character.h.slang)) are shaded by what they are
+made of, in the fragment itself: no pass blurs the picture.
+
+- **Skin** is a material that scatters, has a scatter distance and does not transmit. A lamp's light spreads round
+  its curves and into a shadow's edge, red the furthest, by the path tracer's own profile
+  ([`shaders/skin_shade.h.slang`](../shaders/skin_shade.h.slang), tested against the integral it stands for), and
+  comes through where the skin is thin. How thick it is and how sharply it curves is the volume's thickness map, green
+  and red. A skin without that map curves like a head and lets nothing through.
+- **An eye** is one mesh with a clear coat over it. The same map says how deep the iris lies, so it is seen refracted,
+  and where the cornea is, whose bulge is worked out and is not in the mesh.
+- **Hair** is lit by the path tracer's fibre, a pixel at a time. What the strands take from each other of the light
+  about them is an estimate; bounced light does not reach them yet.
+- **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
+- **A highlight is widened by how much the normal turns within a pixel** (`steadyRoughness`), on every surface.
+
 **What it does not draw yet**, all of it the path tracer's alone: reflections of the
-scene, the hair fibre and subsurface models, volumetric haze and
+scene, volumetric haze and
 shafts, clouds, rain, water, the lens and film effects a ray carries, and a planet's sea and ground. No
 geometry is culled, so it is not yet fit for a large level.
 

@@ -24,6 +24,7 @@ using namespace shaderio;
 #include "../shaders/skin_albedo.h.slang"
 #include "../shaders/skin_slab.h.slang"
 #include "../shaders/skin_spread.h.slang"
+#include "../shaders/skin_shade.h.slang"
 
 namespace {
 
@@ -389,6 +390,51 @@ double spreadGap(std::vector<SpreadExit> exits, float a)
     gap = std::max(gap, std::abs(sum / total - double(skinSpreadUnitCdf(float(k * e.radius)))));
   }
   return gap;
+}
+
+// The rasterizer's skin (skin_shade.h.slang) against what it stands for: the clamped cosine over a ball,
+// blurred by the spread's profile
+TEST(SkinShade, CosineIsTheProfileBlurredOverABall)
+{
+  constexpr int kSamples = 40000;
+  for(const float angle : {0.01F, 0.04F, 0.09F, 0.13F, SKIN_WIDEST})
+    for(float c = -1.0F; c <= 1.0F; c += 0.1F)
+    {
+      const double sine = std::sqrt(std::max(0.0, 1.0 - double(c) * c));
+      double       sum  = 0.0;
+      for(int i = 0; i < kSamples; i++)
+      {
+        const float  u1 = float(std::fmod(i * 0.754877666, 1.0)), u2 = (float(i) + 0.5F) / kSamples;
+        const double t   = std::min(double(skinSpreadUnitRadius(u1, u2) * angle), std::numbers::pi);
+        const double phi = 2.0 * std::numbers::pi * std::fmod(i * 0.569840291, 1.0);
+        sum += std::max(std::cos(t) * c + std::sin(t) * std::cos(phi) * sine, 0.0);
+      }
+      EXPECT_NEAR(skinCosine(c, angle), sum / kSamples, 0.045) << "cosine " << c << ", angle " << angle;
+    }
+}
+
+TEST(SkinShade, FlatSkinIsLitAsAnythingMatt)
+{
+  for(float c = -1.0F; c <= 1.0F; c += 0.125F)
+    EXPECT_NEAR(skinCosine(c, 0.0F), std::max(c, 0.0F), 1e-4F);
+}
+
+TEST(SkinShade, RedReachesFurthestIntoTheDark)
+{
+  const vec3 rate  = skinSpreadRate(faceOnSingleScatterAlbedo(vec3(0.55F, 0.35F, 0.25F)), vec3(0.00367F, 0.00137F, 0.00068F));
+  const vec3 angle = skinAngle(rate, 1.0F / 0.02F);
+  const vec3 dark  = skinCosines(-0.05F, -0.05F, vec3(0.0F), angle);
+  EXPECT_GT(dark.x, dark.y);
+  EXPECT_GT(dark.y, dark.z);
+  const vec3 edge = skinShadow(0.3F, rate);
+  EXPECT_GT(edge.x, edge.y);
+  EXPECT_GT(edge.y, edge.z);
+  EXPECT_NEAR(edge.z, 0.3F, 1e-5F);
+  for(int c = 0; c < 3; c++)
+  {
+    EXPECT_FLOAT_EQ(skinShadow(1.0F, rate)[c], 1.0F);
+    EXPECT_FLOAT_EQ(skinShadow(0.0F, rate)[c], 0.0F);
+  }
 }
 
 }  // namespace

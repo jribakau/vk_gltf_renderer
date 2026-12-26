@@ -1,0 +1,191 @@
+#ifndef RASTER_CHARACTER_H
+#define RASTER_CHARACTER_H
+
+// What people are made of, as the rasterizer shades it: skin, eyes and strands of hair, where the path tracer
+// has its walk under the skin, its rays through the cornea and its fibre between bounces. Nothing here takes a
+// pass of its own. The including shader (gltf_raster.slang) has lightShadow() and specularOcclusion() before this,
+// and includes raster_ibl.h.slang and raster_rays.h.slang.
+
+#include "skin_albedo.h.slang"
+#include "skin_slab.h.slang"
+#include "skin_spread.h.slang"
+#include "skin_shade.h.slang"
+#include "hair_bsdf.h.slang"
+
+// ---------- Skin ----------
+
+// How sharply a surface curves that is 1 in the red of its thickness map (tools/metahuman/skin-maps.mjs), one over metres
+static const float SKIN_CURVES = 200.0;
+static const float SKIN_HEAD_CURVES = 14.0;
+
+struct RasterSkin
+{
+  bool   on;
+  float3 rate;     // skinSpreadRate
+  float3 angle;    // skinAngle
+  float3 soft;     // skinSoftening
+  float3 through;  // what gets to this side of light on the other
+  float  thickness;  // metres
+};
+
+// Measured skin: it has a scatter distance and scatters, and is not drawn as something to see through
+bool isRasterSkin(GltfShadeMaterial material)
+{
+  return material.scatterStrengthFactor > 0.0 && material.transmissionFactor <= 0.0 && any(material.scatterDistance > 0.0);
+}
+
+RasterSkin rasterSkin(GltfShadeMaterial material, PbrMaterial mat, HitState hit)
+{
+  RasterSkin skin = {};
+  skin.on         = isRasterSkin(material);
+  if(!skin.on)
+    return skin;
+  // green is how thick it is (KHR_materials_volume), red how much it curves; with no such map as thick as light
+  // needs to be stopped, and as round as a head
+  float2 baked = float2(SKIN_HEAD_CURVES / SKIN_CURVES, 1.0);
+  if(isTexturePresent(material.thicknessTexture))
+    baked = getTexture(allImages, allSamplers, pushConst.gltfScene->textureInfos[material.thicknessTexture], hit.uv, 0.0).rg;
+  const float3 A = clamp(mat.baseColor, float3(1e-3), float3(0.999));
+  skin.rate      = skinSpreadRate(faceOnSingleScatterAlbedo(A), material.scatterDistance);
+  skin.angle     = skinAngle(skin.rate, baked.x * SKIN_CURVES);
+  skin.soft      = skinSoftening(material.scatterDistance, PREVIEW_BUMP_SCALE);
+  skin.thickness = material.thicknessFactor * baked.y;
+  // (no thickness known, or all the map holds: too thick for any light)
+  if(material.thicknessFactor > 0.0 && baked.y < 0.99)
+    skin.through = skinSlab(A, skin.thickness / max(material.scatterDistance, float3(1e-6))).transmittance;
+  return skin;
+}
+
+// A lamp's shadow on skin, and beside it on the skin's other side. The horizon of the surface itself is no
+// edge to light that spreads under it: about it the shadow is taken from as far over the skin as the light
+// spreads, which sees past it. Where the lamp is behind, from the far side. One more look at the lamp at the
+// most, and only there.
+void skinShadows(RasterSkin skin, int place, int lightIndex, GltfLight light, float3 L, HitState hit, float2 pixel, float2 receiverSlope,
+                 bool haveOcclusion, RasterOcclusion occ, out float lit, out float beyond)
+{
+  beyond         = 0.0;
+  const float c  = dot(hit.nrm, L);
+  const float up = smoothstep(0.05, 0.25, c);
+  lit            = up > 0.0 ? lightShadow(place, lightIndex, light, hit, hit.geonrm, pixel, receiverSlope, haveOcclusion, occ) : 0.0;
+  if(up >= 1.0 || place >= LC_SHADOW_SLOTS)
+    return;
+  HitState from = hit;
+  if(c > -3.75 * skin.angle.x)
+  {
+    from.pos       = hit.pos + hit.nrm * (2.5 / skin.rate.x);
+    from.shadowPos = from.pos;
+    lit = lerp(lightShadow(place, lightIndex, light, from, hit.geonrm, pixel, float2(0.0), false, occ), lit, up);
+  }
+  else if(max3(skin.through) > 0.01)
+  {
+    from.pos       = hit.pos - hit.nrm * (skin.thickness + 0.001);
+    from.shadowPos = from.pos;
+    beyond         = lightShadow(place, lightIndex, light, from, -hit.geonrm, pixel, float2(0.0), false, occ);
+  }
+}
+
+// What a lamp of `lux` along `L` does to skin
+float3 skinLit(PbrMaterial mat, RasterSkin skin, float3 V, float3 L, float3 lux, float lit, float beyond, float lightSinAlpha)
+{
+  const float3 H       = normalize(L + V);
+  const float  VdotH   = clampedDot(V, H);
+  const float  F       = schlickFresnel(SKIN_F0, 1.0, VdotH);
+  const float  NdotL   = clampedDot(mat.N, L);
+  const float  NdotV   = max(clampedDot(mat.N, V), 1e-3);
+  const float  NdotH   = clampedDot(mat.N, H);
+  const float  smooth_ = dot(mat.Ns, L);
+
+  const float3 front   = skinCosines(dot(mat.N, L), smooth_, skin.soft, skin.angle) * skinShadow(lit, skin.rate);
+  const float3 back    = skin.through * (max(-smooth_, 0.0) * beyond);
+  const float3 diffuse = (mat.baseColor * front + back) * M_1_PI;
+
+  float film = 0.0;
+  if(NdotL > 0.0 && lit > 0.0)
+  {
+    const float r     = sqrt(mat.roughness.y);
+    const float tight = sphereLightAlpha(r * r * SKIN_TIGHT * SKIN_TIGHT, lightSinAlpha, VdotH);
+    const float broad = sphereLightAlpha(min(r * r * SKIN_BROAD * SKIN_BROAD, 1.0), lightSinAlpha, VdotH);
+    film = lerp(D_GGX(NdotH, tight) * V_GGX(NdotL, NdotV, tight), D_GGX(NdotH, broad) * V_GGX(NdotL, NdotV, broad), SKIN_BROAD_SHARE)
+           * NdotL * lit;
+  }
+  return lux * (diffuse * (1.0 - F) + float3(film * F));
+}
+
+// The light about it: what is matt by the spread's own normals, red by the surface's and blue by more of the
+// map's, and what comes through from behind
+float3 skinAbout(PbrMaterial mat, RasterSkin skin, float3 V, RasterIbl ibl, float3 diffuseOcclusion, float specularOcclusion)
+{
+  PbrMaterial film = mat;
+  film.baseColor   = float3(0.0);  // the film's reflection alone
+  const float  F     = getIBLGGXFresnelMS(ibl.ggxLut, mat.N, V, sqrt(mat.roughness.y), float3(SKIN_F0), 1.0).x;
+  const float3 light = lerp(ibl.diffuse(mat.N), ibl.diffuse(mat.Ns), skin.soft);
+  const float3 back  = max3(skin.through) > 0.01 ? ibl.diffuse(-mat.Ns) * skin.through : float3(0.0);
+  return evalRasterIBL(film, V, ibl, 0.0, float3(0.0), false, diffuseOcclusion, specularOcclusion)
+         + (light * mat.baseColor + back) * diffuseOcclusion * (1.0 - F);
+}
+
+// ---------- Eyes ----------
+
+static const float EYE_IOR = 1.376;  // the cornea's
+// What the eye's round and the cornea's bulge on it are the radii of, in metres
+static const float EYE_ROUND    = 0.0143;
+static const float CORNEA_ROUND = 0.0078;
+
+// An eye in one piece, the iris in the middle of its picture: its thickness map is how deep that lies (green) under
+// the clear coat that is its cornea (red)
+bool isRasterEye(GltfShadeMaterial material)
+{
+  return material.scatterStrengthFactor <= 0.0 && any(material.scatterDistance > 0.0) && material.clearcoatFactor > 0.0
+         && isTexturePresent(material.thicknessTexture);
+}
+
+// Where on its picture the eye is seen, through the cornea: the iris stays behind as one looks round it. The
+// mesh's bitangent goes to smaller v. `cornea`: the normal of what it is seen through, which the mesh, a plain ball,
+// has not; it is what catches the light.
+float2 eyeSeenAt(GltfShadeMaterial material, HitState hit, float3 V, out float3 cornea)
+{
+  const float2 depth  = getTexture(allImages, allSamplers, pushConst.gltfScene->textureInfos[material.thicknessTexture], hit.uv, 0.0).rg;
+  const float3 across = hit.tangent * hit.frameSign;
+  const float3 up     = -hit.bitangent * hit.frameSign;
+  const float2 off    = (hit.uv[0] - 0.5) / max(hit.texelDensity, 1e-3);
+  cornea              = normalize(hit.nrm + (across * off.x + up * off.y) * (depth.x * (1.0 / CORNEA_ROUND - 1.0 / EYE_ROUND)));
+  const float3 in_    = refract(-V, cornea, 1.0 / EYE_IOR);
+  const float3 over   = (in_ + hit.nrm * dot(-in_, hit.nrm)) * (material.thicknessFactor * depth.y / max(-dot(in_, hit.nrm), 0.3));
+  return hit.uv[0] + float2(dot(over, across), dot(over, up)) * hit.texelDensity;
+}
+
+// How much of what an eye mirrors along `r` is not her own lids and lashes: they are over it and under it, and the
+// occlusion's rays, matt, don't tell where
+float eyeOpen(HitState hit, float3 r)
+{
+  const float up = dot(r, hit.bitangent) * hit.frameSign;
+  return lerp(0.2, 1.0, smoothstep(0.7, 0.3, up) * smoothstep(-0.95, -0.5, up));
+}
+
+// ---------- Hair ----------
+
+// How much of the light about it a strand has among the others, on the outside of her hair and deep in it: they stand
+// before most of the sky, closer than the occlusion's rays can tell (by the path tracer's pictures)
+static const float HAIR_OPEN = 0.3;
+static const float HAIR_DEEP = 0.05;
+
+// What a lamp of `lux` along `L` does to a strand. The ribbon stands for a round fibre, and where across it the
+// pixel is, is where across the fibre. (The fibre's terms have the cosine in them.)
+float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux)
+{
+  const float3 f = hairCombined(V, L, hair).f;
+  return any(isnan(f)) ? float3(0.0) : lux * f;
+}
+
+// The light about it, `open` of it not kept off by the rest of her hair: what the strand throws back of the
+// light on the eye's side of it, and what comes through of that behind, which other strands are mostly before
+float3 hairAbout(HairHit hair, float3 V, RasterIbl ibl, float open)
+{
+  const float      along  = clamp(dot(V, hair.strand), -1.0, 1.0);
+  const float3     facing = normalize(V - hair.strand * along + hair.phiZ * 1e-4);
+  const HairOrders orders = hairOrders(hair.h, along, sqrt(max(1.0 - along * along, 1e-4)), hair.sigma, hair.specular);
+  const float      seen   = lerp(HAIR_DEEP, HAIR_OPEN, open);
+  return ibl.diffuse(facing) * (orders.ap[0] + orders.ap[2] + orders.ap[3]) * seen + ibl.diffuse(-facing) * orders.ap[1] * seen * seen;
+}
+
+#endif
