@@ -37,7 +37,14 @@ public:
   // Play mode's eye: while on, the view adapts as the eye of the one who walks there does
   // (exposure_adapt::kEye), whatever tmAdapt says
   void setEye(bool eye) { m_eye = eye; }
-  const exposure_adapt::Tuning& tuning() const { return m_eye ? exposure_adapt::kEye : exposure_adapt::kCamera; }
+  exposure_adapt::Tuning tuning() const
+  {
+    if(m_eye)
+      return exposure_adapt::kEye;
+    exposure_adapt::Tuning camera = exposure_adapt::kCamera;
+    camera.mostUp                 = m_mostUp;
+    return camera;
+  }
 
   // A frame's start, before anything reads the exposure: Resources::exposureAdapt
   void update(Resources& resources);
@@ -61,8 +68,9 @@ private:
     bool  eye      = false;  // and whose range it was
   };
 
-  int                                   m_on  = 0;
-  bool                                  m_eye = false;
+  int                                   m_on     = 0;
+  bool                                  m_eye    = false;
+  float                                 m_mostUp = exposure_adapt::kCamera.mostUp;  // tmAdaptUp
   nvvk::Buffer                          m_readback;
   std::vector<Slot>                     m_slots;
   exposure_adapt::State                 m_state;
