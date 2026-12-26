@@ -1477,6 +1477,18 @@ void VulkanGpuBackend::buildTlasRows(AccelHandle handle, std::span<const TlasRow
   // an instancing entity's copies come one after another, on one BLAS: looked up once for the run
   uint64_t        lastBlas    = 0;
   VkDeviceAddress lastAddress = 0;
+#ifdef USE_SOFTWARE_VULKAN
+  // Mesa's software driver (25.2) counts the rows it keeps, those with a BLAS and a mask, and then writes
+  // out the first that many of all of them: past a hidden row the last ones are garbage, and tracing them
+  // crashes. There a hidden row is some live BLAS as a speck under the scene, each in a place of its own,
+  // for the fewest rays (every bit of the mask is some ray's). That BLAS may go between two builds, so
+  // every row is written each time.
+  everyRow                = true;
+  VkDeviceAddress standIn = 0;
+  for(size_t i = 0; i < rows.size() && !standIn; i++)
+    if(const auto b = m_blases.find(rows[i].blas.value); b != m_blases.end())
+      standIn = b->second.accel.address;
+#endif
   const auto      instanceOf  = [&](size_t i) {
     VkDeviceAddress blas = 0;
     if(rows[i].blas && rows[i].blas.value == lastBlas)
@@ -1493,7 +1505,17 @@ void VulkanGpuBackend::buildTlasRows(AccelHandle handle, std::span<const TlasRow
         lastAddress = blas;
       }
     }
-    return vkTlasInstance(rows[i], blas);
+    VkAccelerationStructureInstanceKHR instance = vkTlasInstance(rows[i], blas);
+#ifdef USE_SOFTWARE_VULKAN
+    if(standIn && (!blas || !instance.mask))
+    {
+      constexpr float kSpeck                  = 1.0e-4F;
+      instance.accelerationStructureReference = standIn;
+      instance.mask                           = INSTANCE_MASK_WALK;
+      instance.transform = {{{kSpeck, 0.0F, 0.0F, float(i % 32)}, {0.0F, kSpeck, 0.0F, -50.0F}, {0.0F, 0.0F, kSpeck, float(i / 32)}}};
+    }
+#endif
+    return instance;
   };
   // the rows written, a run of consecutive ones an upload: every one, or the changed (the instance
   // buffer keeps the rest as the last build wrote them)
