@@ -263,7 +263,7 @@ HostStruct sceneFrameInfo()
     F(worldGroundLayer), F(worldGroundTile), F(worldGroundLayerMore), F(worldGroundTileMore), F(worldGround), F(worldWater), F(worldWaterAtEye), F(_worldWaterPad),
     F(waterTime), F(waterHeading), F(waterStep), F(_waterPad), F(cloudFrame),
     F(cloudTurn), F(cloudShadowFrame), F(cloudShadowSpan), F(_cloudShadowPad), F(worldBodyShine), F(worldBodyToward), F(worldBodyFill),
-    F(worldAirToward), F(worldAirLight), F(worldAirCount), F(cutoutCell), F(rasterMipBias), F(_worldAirPad2)
+    F(worldAirToward), F(worldAirLight), F(worldAirCount), F(cutoutCell), F(rasterMipBias), F(rasterFrame), F(rasterLightScale), F(_rasterPad)
   }};
 }
 

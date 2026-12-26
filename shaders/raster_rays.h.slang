@@ -127,8 +127,7 @@ struct RasterOcclusion
 
 // ... and, in the layers after those, the light bounced off the surfaces about: what a white matt surface
 // facing the texel's normal sends back of it, times SceneFrameInfo::rasterLightScale, as a luminance and two
-// differences of colour (toYCoCg). Apart from the shadows on purpose: with both in one struct NVIDIA's
-// shader compiler (driver 621.47) mixed the light up with the shadows where occlusionInCluster moves those.
+// differences of colour (toYCoCg). A struct of its own, as occlusionInCluster has only the shadows to move.
 static const int RASTER_LAYER_LIGHT  = RASTER_SHADOW_LAYERS;
 static const int RASTER_LAYER_COLOUR = RASTER_SHADOW_LAYERS + 1;
 struct RasterBounced
