@@ -662,6 +662,9 @@ struct SceneFrameInfo
   // ... and whether the emitters are among its lights (GltfScene::glowLights): what the probes hold leaves
   // out then what reaches a surface from an emitter straight
   int    rasterGlow = 0;
+  // ... and how it shades people, skin, eyes and hair: 0 as any other surface, 1 by what they are made of, 2 with
+  // rays of their own for the shadows on them (raster_character.h.slang)
+  int    rasterPeople = 2;
 };
 
 enum PathtracerFlags

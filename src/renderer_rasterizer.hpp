@@ -53,10 +53,12 @@ public:
   void onRender(VkCommandBuffer cmd, Resources& resources) override;
   void onSceneInvalidated(Resources& resources) override;
 
-  // How many frames a still view goes on changing for: while its bounced light settles, and its traced rays
-  // add up
   // SceneFrameInfo::rasterGlow
   bool lightsWithEmitters() const { return m_glow; }
+  // SceneFrameInfo::rasterPeople
+  int peopleShading() const { return m_people; }
+  // How many frames a still view goes on changing for: while its bounced light settles, and its traced rays
+  // add up
   int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources) + m_occHistoryFrames; }
   void notifyDlssContentReset(Resources& resources) override;
 
@@ -199,6 +201,7 @@ private:
   int                        m_aoRays       = 4;  // rasterAoRays: ambient occlusion rays per texel, 0 none
   int                        m_bounceRays   = 1;  // rasterBounceRays: rays per texel for the bounced light, 0 none
   bool                       m_glow         = true;  // rasterGlow: emitters are lights of their own (glow_lights.h.slang)
+  int                        m_people           = 2;   // rasterPeople: how skin, eyes and hair are shaded
   int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};
   int                        m_recordedRtShadowRays = -1;

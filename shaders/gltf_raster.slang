@@ -308,7 +308,7 @@ float lightShadow(int place, int lightIndex, GltfLight light, HitState hit, floa
   if(lightIndex == pushConst.frameInfo.shadowLightIndex && light.type == LightType::eLightTypeDirectional)
   {
     const float lit  = sunShadow(hit.pos, geoNormal, -light.direction, light.angularSizeOrInvRange, pixel, receiverSlope);
-    const float near = nearRay && pushConst.rtShadowRays > 0 ? smoothstep(SUN_NEAR, 0.8 * SUN_NEAR, viewDepth(hit.pos)) : 0.0;
+    const float near = nearRay && pushConst.rtShadowRays > 0 && pushConst.frameInfo.rasterPeople > 1 ? smoothstep(SUN_NEAR, 0.8 * SUN_NEAR, viewDepth(hit.pos)) : 0.0;
     return lit <= 0.0 || near <= 0.0 ? lit : lit * lerp(1.0, rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, 1, SUN_REACH), near);
   }
   if(pushConst.rtShadowRays <= 0)
@@ -673,7 +673,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 
   HitState hit = getHitState(renderPrimitive, BARYCENTRICS(), renderNode.worldToObject, renderNode.objectToWorld,
                              primitiveID, worldRayDirection);
-  const bool eye    = isRasterEye(material);
+  const bool eye    = pushConst.frameInfo.rasterPeople > 0 && isRasterEye(material);
   float3     cornea = hit.nrm;
   if(eye)
     hit.uv[0] = eyeSeenAt(material, hit, -worldRayDirection, cornea);
@@ -768,12 +768,11 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // most of the light on (the path tracer's hair BSDF), so the volume went far too dark, and blotchy where
   // a texel falls on another ribbon. The surfaces under it still see the hair as an occluder.
   HairHit    hair     = hairHitZero();
-  const bool isHair   = material.hairFactor > 0.0
+  const bool isHair   = material.hairFactor > 0.0 && pushConst.frameInfo.rasterPeople > 0
                       && makeHairHit(material, hit.uv[0], hit.bitangent, hit.tangent, hit.frameSign, pbrMat.N, pbrMat.baseColor, hair);
   float      hairOpen = 1.0;
   if(material.hairFactor > 0.0)
   {
-    hair.h          = clamp(2.0 * hit.uv[0].x - 1.0, -0.98, 0.98);
     hairOpen        = occ.layers[0].x;  // (only how deep in the others it is)
     occ.layers[0].x = 1.0;
     bounced         = rasterBouncedNone();

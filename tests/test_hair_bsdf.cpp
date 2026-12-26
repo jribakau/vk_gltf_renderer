@@ -20,6 +20,7 @@ namespace shaderio {
 inline vec3 lerp(vec3 a, vec3 b, float t) { return glm::mix(a, b, t); }
 }  // namespace shaderio
 #include "../shaders/hair_bsdf.h.slang"
+#include "../shaders/hair_shade.h.slang"
 #include "../figure/materials/hair_color.hpp"
 
 namespace {
@@ -178,5 +179,46 @@ TEST(HairBsdf, TheLibrarysHairColourIsTheShaders)
       EXPECT_NEAR(fv::mat::hairLockColor(shader.x, b), hairLockColor(hair).x, 1e-5f) << b << " " << c;
       EXPECT_NEAR(hairLockColor(hair).x, c, 1e-4f) << b << " " << c;
     }
+  }
+}
+
+// The rasterizer's strand (hair_shade.h.slang) against what it stands for: the fibre at every place across it
+TEST(HairShade, IsTheMeanAcrossTheFibre)
+{
+  std::mt19937                          random(7);
+  std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+  const auto                            direction = [&] {
+    const float z = 2.0F * unit(random) - 1.0F, phi = 6.2831853F * unit(random), r = std::sqrt(1.0F - z * z);
+    return vec3(r * std::cos(phi), r * std::sin(phi), z);
+  };
+  for(const vec3 sigma : {vec3(3.0F, 3.6F, 4.4F), vec3(0.3F, 0.5F, 0.9F)})
+  {
+    HairHit hair  = hairHitZero();
+    hair.sigma    = sigma;
+    hair.betaM    = 0.36F;
+    hair.betaN    = 0.3F;
+    hair.strand   = vec3(1.0F, 0.0F, 0.0F);
+    hair.phiY     = vec3(0.0F, 1.0F, 0.0F);
+    hair.phiZ     = vec3(0.0F, 0.0F, 1.0F);
+    hair.specular = 1.0F;
+    double off = 0.0, all = 0.0, mine = 0.0;
+    for(int i = 0; i < 2000; i++)
+    {
+      const vec3    wo = direction(), wi = direction();
+      constexpr int kAcross = 200;
+      double        mean    = 0.0;
+      for(int k = 0; k < kAcross; k++)
+      {
+        hair.h = (float(k) + 0.5F) / kAcross * 2.0F - 1.0F;
+        mean += hairCombined(wo, wi, hair).f.y / kAcross;
+      }
+      const double fit = hairAcross(wo, wi, hair).y;
+      off += std::abs(fit - mean);
+      all += mean;
+      mine += fit;
+    }
+    std::printf("[hair] sigma %.1f: %.3f of the light, off by %.3f\n", double(sigma.y), mine / all, off / all);
+    EXPECT_NEAR(mine / all, 1.0, 0.12);
+    EXPECT_LT(off / all, 0.3);
   }
 }

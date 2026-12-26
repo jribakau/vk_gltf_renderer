@@ -1300,7 +1300,7 @@ how many frames a pixel has added up, and the probes (`enum Visualization`). DLS
 show, so read their values with `dlssQuality` off.
 
 **People** ([`shaders/raster_character.h.slang`](../shaders/raster_character.h.slang)) are shaded by what they are
-made of, in the fragment itself: no pass blurs the picture.
+made of, in the fragment itself: no pass blurs the picture. `rasterPeople` leaves out the rays they take, or all of it.
 
 - **Skin** is a material that scatters, has a scatter distance and does not transmit. A lamp's light spreads round
   its curves and into a shadow's edge, red the furthest, by the path tracer's own profile
@@ -1309,8 +1309,10 @@ made of, in the fragment itself: no pass blurs the picture.
   and red. A skin without that map curves like a head and lets nothing through.
 - **An eye** is one mesh with a clear coat over it. The same map says how deep the iris lies, so it is seen refracted,
   and where the cornea is, whose bulge is worked out and is not in the mesh.
-- **Hair** is lit by the path tracer's fibre, a pixel at a time. What the strands take from each other of the light
-  about them is an estimate; bounced light does not reach them yet.
+- **Hair** is lit by the path tracer's fibre, the mean of it across a strand
+  ([`shaders/hair_shade.h.slang`](../shaders/hair_shade.h.slang), tested against the fibre itself): strands are
+  thinner than a pixel, and one place across each would glitter. What the strands take from each other of the light
+  about them is an estimate, and that light is the probes'.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
 - **A highlight is widened by how much the normal turns within a pixel** (`steadyRoughness`), on every surface.
 

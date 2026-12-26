@@ -153,6 +153,10 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help = "Rasterizer: signs, screens and whatever else emits light the scene as lamps do, with shadows (off: "
                          "through the probes alone)"},
                 &m_glow, Persist::eNo);
+  settings->add({.name = "rasterPeople",
+                 .help = "Rasterizer: skin, eyes and hair [Plain:0, By what they are made of:1, With rays for the shadows on "
+                         "them, and for the sun's near the eye:2]"},
+                &m_people, Persist::eNo, 0, 2);
   m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",

@@ -11,6 +11,7 @@
 #include "skin_spread.h.slang"
 #include "skin_shade.h.slang"
 #include "hair_bsdf.h.slang"
+#include "hair_shade.h.slang"
 
 // ---------- Skin ----------
 
@@ -37,7 +38,7 @@ bool isRasterSkin(GltfShadeMaterial material)
 RasterSkin rasterSkin(GltfShadeMaterial material, PbrMaterial mat, HitState hit)
 {
   RasterSkin skin = {};
-  skin.on         = isRasterSkin(material);
+  skin.on         = pushConst.frameInfo.rasterPeople > 0 && isRasterSkin(material);
   if(!skin.on)
     return skin;
   // green is how thick it is (KHR_materials_volume), red how much it curves; with no such map as thick as light
@@ -64,6 +65,11 @@ void skinShadows(RasterSkin skin, int place, int lightIndex, GltfLight light, fl
                  bool haveOcclusion, RasterOcclusion occ, out float lit, out float beyond)
 {
   beyond         = 0.0;
+  if(pushConst.frameInfo.rasterPeople < 2)
+  {
+    lit = lightShadow(place, lightIndex, light, hit, hit.geonrm, pixel, receiverSlope, haveOcclusion, occ);
+    return;
+  }
   const float c  = dot(hit.nrm, L);
   const float up = smoothstep(0.05, 0.25, c);
   lit            = up > 0.0 ? lightShadow(place, lightIndex, light, hit, hit.geonrm, pixel, receiverSlope, haveOcclusion, occ) : 0.0;
@@ -169,11 +175,10 @@ float eyeOpen(HitState hit, float3 r)
 static const float HAIR_OPEN = 0.65;
 static const float HAIR_DEEP = 0.2;
 
-// What a lamp of `lux` along `L` does to a strand. The ribbon stands for a round fibre, and where across it the
-// pixel is, is where across the fibre. (The fibre's terms have the cosine in them.)
+// What a lamp of `lux` along `L` does to a strand. (The fibre's terms have the cosine in them.)
 float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux)
 {
-  const float3 f = hairCombined(V, L, hair).f;
+  const float3 f = hairAcross(V, L, hair);
   return any(isnan(f)) ? float3(0.0) : lux * f;
 }
 
@@ -181,11 +186,12 @@ float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux)
 // light on the eye's side of it, and what comes through of that behind, which other strands are mostly before
 float3 hairAbout(HairHit hair, float3 V, RasterIbl ibl, float open)
 {
-  const float      along  = clamp(dot(V, hair.strand), -1.0, 1.0);
-  const float3     facing = normalize(V - hair.strand * along + hair.phiZ * 1e-4);
-  const HairOrders orders = hairOrders(hair.h, along, sqrt(max(1.0 - along * along, 1e-4)), hair.sigma, hair.specular);
-  const float      seen   = lerp(HAIR_DEEP, HAIR_OPEN, open);
-  return ibl.diffuse(facing) * (orders.ap[0] + orders.ap[2] + orders.ap[3]) * seen + ibl.diffuse(-facing) * orders.ap[1] * seen * seen;
+  const float  along  = clamp(dot(V, hair.strand), -1.0, 1.0);
+  const float3 facing = normalize(V - hair.strand * along + hair.phiZ * 1e-4);
+  const float  seen   = lerp(HAIR_DEEP, HAIR_OPEN, open);
+  float3       back, through;
+  hairShares(along, hair, back, through);
+  return ibl.diffuse(facing) * back * seen + ibl.diffuse(-facing) * through * seen * seen;
 }
 
 #endif

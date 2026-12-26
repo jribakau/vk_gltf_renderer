@@ -57,11 +57,14 @@ inline float3 skinSoftening(float3 scatterDistance, float size)
 }
 
 // A shadow's edge on skin: blue as sharp as it falls, red reaching into it, by how far each spreads against
-// blue. Full light and full shadow stay what they are. (By eye: how wide the edge is on the skin isn't known here.)
+// blue. Full light and full shadow stay what they are, and red is never more than twice blue: where little light
+// comes through everywhere, as under hair, there is no edge for it to come from. (By eye: how wide the edge is on
+// the skin isn't known here.)
 inline float3 skinShadow(float lit, float3 rate)
 {
+  const float  l = clamp(lit, 0.0F, 1.0F);
   const float3 e = pow(max(rate, float3(1e-3F)) / max(max(rate.x, rate.y), max(rate.z, 1e-3F)), float3(0.4F));
-  return pow(float3(clamp(lit, 0.0F, 1.0F)), e);
+  return float3(l) * (float3(1.0F) + (float3(1.0F) - e) * (1.0F - l));
 }
 
 #endif  // SKIN_SHADE_H_SLANG
