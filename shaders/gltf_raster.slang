@@ -1113,14 +1113,6 @@ struct GroundOutput
   float depth : SV_Depth;
 };
 
-// A world-space point on the pixel's camera ray at NDC depth `z`.
-float3 unprojectPixel(float2 ndc, float z)
-{
-  float4 v = mul(float4(ndc, z, 1.0), pushConst.frameInfo.projInv);
-  v /= v.w;
-  return mul(float4(v.xyz, 1.0), pushConst.frameInfo.viewInv).xyz;
-}
-
 // Intersect the pixel's ray with the plane and draw it there, with its own depth, so the scene
 // occludes it and it occludes what is under it. A floor is lit as the path tracer lights its plane
 // -- image-based light plus the punctual lights, the shadow light through the shadow map -- and
@@ -1133,6 +1125,47 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
   output.selection = float4(0.0);
 
   // The scene is drawn jittered (see vertexMain); the ray is the unjittered pixel's.
+// A world-space point on the pixel's camera ray at NDC depth `z`.
+float3 unprojectPixel(float2 ndc, float z)
+{
+  float4 v = mul(float4(ndc, z, 1.0), pushConst.frameInfo.projInv);
+  v /= v.w;
+  return mul(float4(v.xyz, 1.0), pushConst.frameInfo.viewInv).xyz;
+}
+
+#ifdef HAS_DLSS_MOTION
+// The same triangle at the far end of the depth, where nothing has been drawn
+[shader("vertex")]
+GroundVertexOutput vertexFarMain(uint vertexId: SV_VertexID)
+{
+  const float2       uv = float2(float((vertexId << 1) & 2), float(vertexId & 2));
+  GroundVertexOutput output;
+  output.position = float4(uv * 2.0 - 1.0, 1.0, 1.0);
+  return output;
+}
+
+struct FarOutput
+{
+  float2 motion : SV_TARGET2;
+};
+
+// The motion of what is endlessly far, the sky or the dark in its place: the eye's turning. Without it DLSS
+// takes the backdrop for standing still on the screen, and what moves before it leaves its picture there.
+[shader("fragment")]
+FarOutput fragmentFarMain(GroundVertexOutput input)
+{
+  SceneFrameInfo* fi  = pushConst.frameInfo;
+  const float2    ndc = (input.position.xy / fi.imageSize) * 2.0 - 1.0 + fi.jitter * (2.0 / fi.imageSize);
+  const float4    dir = float4(normalize(unprojectPixel(ndc, 0.75) - unprojectPixel(ndc, 0.25)), 0.0);
+  const float4    now = mul(dir, fi.viewProjMatrix);
+  const float4    was = mul(dir, fi.prevMVP);
+  FarOutput       output;
+  // (behind the eye a frame ago, or no perspective: none to tell)
+  output.motion = now.w * was.w > 1.0e-8 ? calculateMotionVector(now, was, fi.imageSize) : float2(0.0);
+  return output;
+}
+#endif
+
   const float2 ndc = (input.position.xy / fi.imageSize) * 2.0 - 1.0 + fi.jitter * (2.0 / fi.imageSize);
 
   // Two points on the ray, at depths every projection here maps to finite points, then the ray

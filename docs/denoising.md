@@ -269,8 +269,9 @@ pointers.
 
 A dolly or orbit of a posed figure is camera motion and was already correct. The rasterizer's
 Super Resolution reads the same two tables: `vertexMain` in `shaders/gltf_raster.slang` projects the
-vertex as it was last drawn, by its previous position and its instance's previous transform. Its
-background has no vectors yet: a pixel no surface covers is given no motion, even as the camera turns.
+vertex as it was last drawn, by its previous position and its instance's previous transform. A pixel no
+surface covers has the motion of what is infinitely far (`Rasterizer::renderFarMotion`), so nothing is left
+behind in the sky as the camera turns.
 
 **Water whose waves travel** (a backdrop's wind: `SceneFrameInfo::waterTime`) moves nothing, but
 what it shows goes with its waves, and with no motion RR averages them away: windy water came out

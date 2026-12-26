@@ -133,8 +133,15 @@ private:
   // buckets. A floor shades and fades; a shadow catcher only darkens what is behind it.
   VkShaderEXT m_groundVertexShader{};
   VkShaderEXT m_groundFragmentShader{};
+#if defined(USE_DLSS)
+  VkShaderEXT m_farVertexShader{};  // the backdrop's motion (renderFarMotion)
+  VkShaderEXT m_farFragmentShader{};
+#endif
   bool        m_lastGroundOn = false;  // Re-records the scene cmd when the ground comes or goes
   void        renderGround(VkCommandBuffer cmd, Resources& resources);
+#if defined(USE_DLSS)
+  void        renderFarMotion(VkCommandBuffer cmd);
+#endif
 
 
   // Background pass for authored (OMI_environment_sky) sky types. Not nvshaders::SkyBase: that

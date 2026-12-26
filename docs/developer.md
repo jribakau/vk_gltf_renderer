@@ -1273,8 +1273,8 @@ what it has of its own is how light is gathered. A frame, in order (`Rasterizer:
    the frame has it and the prefiltered environment cubes alone where it has none. Which list a
    surface is drawn in follows its material (`MaterialBits`, `SceneGpuView::DrawList`). With a
    transmitting surface in the scene the opaque image is captured first, for it to refract.
-6. **DLSS Super Resolution**, when on, from motion vectors that follow the camera, each instance and
-   each deformed vertex ([denoising.md](denoising.md)).
+6. **DLSS Super Resolution**, when on, from motion vectors that follow the camera, each instance,
+   each deformed vertex and, where nothing is drawn, the backdrop ([denoising.md](denoising.md)).
 
 Before the prepass, `LightClusters` ([`src/light_clusters.hpp`](../src/light_clusters.hpp)) lists the
 lights that reach each cell of a grid over the view, strongest first, for the occlusion and main passes to loop
