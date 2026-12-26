@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cassert>
 #include <span>
+#include <utility>
 
 #include <imgui/imgui.h>
 
@@ -1196,7 +1197,7 @@ VkExtent2D Dlss::updateSizeSr(VkCommandBuffer cmd, Resources& resources, VkExten
 
   // Default 1:1 (DLAA / Off / fallback)
   VkExtent2D innerExtent = size;
-  if(isAvailable() && quality != Quality::eOff && quality != Quality::eDLAA)
+  if(isAvailable() && quality != Quality::eOff && quality != Quality::eDLAA && !m_srFailed)
   {
     DlssFeature::SupportedSizes supported{};
     const NVSDK_NGX_Result      result = m_dlss.querySupportedInputSizes(m_ngx, {size, ngxQuality}, &supported);
@@ -1211,8 +1212,8 @@ VkExtent2D Dlss::updateSizeSr(VkCommandBuffer cmd, Resources& resources, VkExten
   // Fallback mode routes color/selection/depth back to outer; cache those handles each resize (outer GBuffer images are reallocated on viewport resize so views become stale).
   refreshOuterRefs(resources);
 
-  // DLSS not in use (eOff or HW unavailable)
-  if(!isAvailable() || quality == Quality::eOff)
+  // DLSS not in use (eOff, HW unavailable, or it could not be made the last time)
+  if(!isAvailable() || quality == Quality::eOff || std::exchange(m_srFailed, false))
   {
     if(m_dlssCreated)
     {
@@ -1240,6 +1241,9 @@ VkExtent2D Dlss::updateSizeSr(VkCommandBuffer cmd, Resources& resources, VkExten
   {
     LOGE("DLSS-SR: m_dlss.cmdInit failed: %d (quality=%d, in=%ux%u, out=%ux%u)\n", initRes,
          static_cast<int>(ngxQuality), innerExtent.width, innerExtent.height, size.width, size.height);
+    // once more, at the full size and without it; it is tried again when the size or the quality changes
+    m_srFailed      = true;
+    m_needsRecreate = true;
     notifyReset();
     return innerExtent;
   }

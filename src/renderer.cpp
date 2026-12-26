@@ -1404,7 +1404,9 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     // Update the sky
     m_resources.sunYIsUp = m_cameraManip->getUp().y > 0.5f;
     // Make sure buffer is ready to be used
-    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                               | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);  // (the shadow map is drawn with it first)
 
     // Switch between renderers based on the current mode
     ++m_resources.drawnFrameCount;
@@ -2066,7 +2068,7 @@ void GltfRenderer::setRenderSystem(RenderingMode mode)
   if(m_resources.settings.renderSystem == mode)
     return;
   m_resources.settings.renderSystem = mode;
-  resetFrame();
+  onRenderSystemChanged();
 }
 
 //--------------------------------------------------------------------------------------------------

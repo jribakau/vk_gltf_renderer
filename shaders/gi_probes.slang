@@ -256,7 +256,7 @@ void blendMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
     depthWeight += w;
   }
 
-  // What the probe held, read by every thread before any writes
+  // What the probe held, read by every thread before any writes (the barrier is the buffer's as well)
   const bool  same = all(int3(row[0], row[1], row[2]) == probe.cell);
   const float held = same ? asfloat(row[GI_COUNT]) : 0.0;
   const float3 was = float3(asfloat(row[GI_LIGHT]), asfloat(row[GI_LIGHT + 1]), asfloat(row[GI_LIGHT + 2]));
@@ -268,7 +268,7 @@ void blendMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
   const float keep  = giKeep(same, held, giChanging(trend, most));
   const float mix  = 1.0 / (keep + 1.0);
   float2      old  = giUnpack(row[GI_DEPTH + thread.x]);
-  GroupMemoryBarrierWithGroupSync();
+  AllMemoryBarrierWithGroupSync();
 
   if(depthWeight > 1.0e-6)
     depth /= depthWeight;

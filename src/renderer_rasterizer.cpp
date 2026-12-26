@@ -40,6 +40,7 @@
 //////////////////////////////////////////////////////////////////////////
 
 #include <algorithm>
+#include <cmath>
 
 #include <nvapp/elem_dbgprintf.hpp>
 #include <nvutils/camera_manipulator.hpp>
@@ -399,8 +400,14 @@ void Rasterizer::createShadowMap(VkCommandBuffer cmd, Resources& resources, int 
 void Rasterizer::onResize(VkCommandBuffer cmd, const VkExtent2D& size, Resources& resources)
 {
   freeRecordCommandBuffer(resources);
+  resetHdr();  // a new image may have the old one's handle
 
 #if defined(USE_DLSS)
+  // Not while the path tracer draws: they are its size over again in memory
+  m_innerStale = resources.settings.renderSystem != RenderingMode::eRasterizer;
+  if(m_innerStale)
+    return;
+
   // DLSS-SR owns its internal color-input AND motion images
   m_dlss->updateSize(cmd, resources, size);
 
@@ -519,8 +526,11 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
 #if defined(USE_DLSS)
   // Drive the DLSS state machine. tick() returns true ONCE on initial NGX-up or a UI-driven
   // recreate; that's the cue to populate the GBuffer and rewire NGX inputs.
-  if(m_dlss->tick(resources))
+  if(m_dlss->tick(resources) || m_innerStale)
   {
+    m_innerStale = false;
+    freeRecordCommandBuffer(resources);
+    resetHdr();
     m_dlss->updateSize(cmd, resources, resources.gBuffers.getSize());
     m_dlss->setOutputImage(resources.gBuffers.getColorImage(Resources::eImgRendered),
                            resources.gBuffers.getColorAttachmentView(Resources::eImgRendered),
@@ -693,6 +703,9 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
       const glm::vec2 imageSizePx{static_cast<float>(targets.extent.width), static_cast<float>(targets.extent.height)};
       vkCmdUpdateBuffer(cmd, resources.bFrameInfo.buffer, offsetof(shaderio::SceneFrameInfo, imageSize),
                         sizeof(glm::vec2), &imageSizePx);
+      // the mips of the picture DLSS makes, not of the smaller one drawn for it
+      const float mipBias = std::log2(imageSizePx.x / float(gbufSize.width));
+      vkCmdUpdateBuffer(cmd, resources.bFrameInfo.buffer, offsetof(shaderio::SceneFrameInfo, rasterMipBias), sizeof(float), &mipBias);
     }
 #if defined(USE_DLSS)
     if(dlssActive)  // Dlss owns the Halton jitter + frame-index counter.
@@ -1452,6 +1465,8 @@ void Rasterizer::renderShadowMap(VkCommandBuffer cmd, Resources& resources)
     NVVK_CHECK(vkQueueWaitIdle(resources.app->getQueue(0).queue));
     freeRecordCommandBuffer(resources);
     createShadowMap(cmd, resources, size);
+    // with less memory than that takes, what there was: the next frame's fit goes by it too
+    m_shadowMapAsked = resources.settings.shadowMapSize = m_shadowMapSize;
   }
 
   auto section = m_profiler->cmdFrameSection(cmd, "Shadow Map");
@@ -1467,7 +1482,7 @@ void Rasterizer::renderShadowMap(VkCommandBuffer cmd, Resources& resources)
   depth.storeOp                   = VK_ATTACHMENT_STORE_OP_STORE;
   depth.clearValue                = {.depthStencil = {1.0F, 0}};
 
-  const VkExtent2D extent{uint32_t(size), uint32_t(size)};
+  const VkExtent2D extent{uint32_t(m_shadowMapSize), uint32_t(m_shadowMapSize)};
   VkRenderingInfo  renderingInfo      = DEFAULT_VkRenderingInfo;
   renderingInfo.renderArea            = DEFAULT_VkRect2D(extent);
   renderingInfo.colorAttachmentCount  = 0;

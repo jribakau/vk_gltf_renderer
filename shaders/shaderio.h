@@ -644,7 +644,9 @@ struct SceneFrameInfo
   // this many times the pixel's footprint there (surface_opacity.h.slang, cutoutCellUv): 0, the texel
   // the hit falls on. (In a pad.)
   float  cutoutCell    = 1.0F;
-  float  _worldAirPad1 = 0.0F;
+  // The rasterizer: mips finer (negative) or coarser than the pixels it draws ask for. DLSS makes a larger
+  // picture of them, which its textures have to be sharp enough for. (In a pad.)
+  float  rasterMipBias = 0.0F;
   float  _worldAirPad2 = 0.0F;
 };
 

@@ -116,7 +116,7 @@ private:
   VkShaderEXT          m_shadowFragmentShader{};
   nvvk::Image          m_shadowMap{};
   int                  m_shadowMapSize = 0;
-  int                  m_shadowMapAsked = 0;  // what m_shadowMapSize was made for: memory may have given less
+  int                  m_shadowMapAsked = 0;  // the setting m_shadowMap was made for
   VkSampler            m_shadowCompareSampler{};
   VkSampler            m_shadowPointSampler{};
   nvvk::DescriptorPack m_shadowDescPack;
@@ -229,5 +229,6 @@ public:
 private:
   std::unique_ptr<Dlss> m_dlss;
 #endif
+  bool        m_innerStale      = false;           // DLSS's own images are to be made before the next frame here
   VkImageView m_lastHdrDomeView = VK_NULL_HANDLE;  // Last image view we wrote into HdrEnvDome::setOutImage
 };

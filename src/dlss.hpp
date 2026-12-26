@@ -385,6 +385,7 @@ private:
   // m_dlss holds a feature (cmdInit succeeded). Both kinds: without it state() stays eLoading and no
   // frame evaluates; a failed create is asked again on the next resize or DLSS setting change.
   bool m_dlssCreated = false;
+  bool m_srFailed    = false;  // DLSS-SR could not be created: the next updateSizeSr() goes without
   uint32_t m_preset = 0;  // NGX preset hint (RR or SR table; 0 = NGX default)
   uint32_t m_presetIndex = 0;  // `dlssPreset` parameter: index into the RR preset table, mirrored into m_preset
   Settings m_settings{};  // persisted settings (per kind)

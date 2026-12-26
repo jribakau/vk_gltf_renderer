@@ -104,6 +104,10 @@ float2 applyTextureTransform(GltfTextureInfo textureInfo, float2 tt)
   return tt;
 }
 
+#ifdef RASTER_PIPELINE
+static float g_rasterMipBias = 0.0F;  // SceneFrameInfo::rasterMipBias, set by the fragment shader before it reads
+#endif
+
 float4 getTexture(Texture2D images[], SamplerState samplers[], GltfTextureInfo textureInfo, float2 texCoords[2], float texGrad)
 {
 #ifdef USE_TEXTURES
@@ -132,7 +136,7 @@ float4 getTexture(Texture2D images[], SamplerState samplers[], GltfTextureInfo t
   // geometry silhouettes/discontinuities, snapping to the coarsest mip and flattening the
   // texture to its average (~base color). Force explicit mip 0 there so both RT paths match.
 #ifdef RASTER_PIPELINE
-  return tex.Sample(sampler, tt);
+  return tex.SampleBias(sampler, tt, g_rasterMipBias);
 #else
   return tex.SampleLevel(sampler, tt, 0.0f);
 #endif

@@ -572,7 +572,8 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
 PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BARYCENTRICS_INPUT)
 {
   PixelOutput output;
-  output.color.a = 1.0;
+  output.color.a  = 1.0;
+  g_rasterMipBias = pushConst.frameInfo.rasterMipBias;
 #ifdef HAS_DLSS_MOTION
   output.motion = calculateMotionVector(input.currClipUnjit, input.prevClipUnjit, pushConst.frameInfo.imageSize);
 #endif
@@ -893,7 +894,8 @@ uint4 fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_PrimitiveID B
     discard;
   if(material.alphaMode == AlphaMode::eAlphaModeMask)
   {
-    // the main pass's own evaluation of the cutout (fragmentMain)
+    // the main pass's own evaluation of the cutout (fragmentMain), from the same mips
+    g_rasterMipBias = pushConst.frameInfo.rasterMipBias;
     GltfRenderNode      renderNode      = pushConst.gltfScene->renderNodes[pushConst.renderNodeID];
     GltfRenderPrimitive renderPrimitive = pushConst.gltfScene->renderPrimitives[pushConst.renderPrimID];
     const float3        cameraPos =

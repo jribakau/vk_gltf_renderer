@@ -81,7 +81,8 @@ width and height, so the path tracer traces fewer pixels with DLSS-RR on than of
 more than pays for the DLSS pass itself. **DLAA** traces at native resolution.
 
 The DLSS-SR quality setting (`--dlssQuality`) is unrelated: it only sizes the rasterizer's Super
-Resolution input. The DLSS-RR panel shows the resolution actually in use
+Resolution input. The rasterizer reads its textures at the mips of the output for it
+(`SceneFrameInfo::rasterMipBias`), and makes the input's images when it first draws. The DLSS-RR panel shows the resolution actually in use
 ("Input resolution"), and each resize is logged as `DLSS-RR: input WxH for output WxH`. Changing
 the mode from any source (the app, command line, MCP) recreates the feature and
 resets its temporal history; `Dlss::needsRecreate` compares the setting with the mode the feature
