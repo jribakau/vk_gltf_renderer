@@ -712,6 +712,13 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
 
   // The bounced light's probes; the table's address is baked into the recorded commands
   const bool probes = m_giProbes.active(resources);
+  // A new scene's textures come in over some frames, the stand-in for them bright magenta: the light
+  // gathered from it would take the probes seconds to forget, so they start over until the last is in
+  if(!m_texturesCame)
+  {
+    m_giProbes.clear();
+    m_texturesCame = !resources.retainedGpu || resources.retainedGpu->residency().queuedDecodes() == 0;
+  }
   if(probes)
     m_giProbes.cmdUpdate(cmd, resources, glm::vec3(glm::inverse(resources.cameraManip->getViewMatrix())[3]), m_profiler);
   uint32_t* const probeTable = probes ? m_giProbes.table() : nullptr;
@@ -1879,6 +1886,7 @@ void Rasterizer::onSceneInvalidated(Resources& resources)
 {
   freeRecordCommandBuffer(resources);
   m_giProbes.clear();  // they hold the outgoing scene's light
+  m_texturesCame            = false;
   m_sortedBlendNodes.clear();
   m_lastViewMatrix          = glm::mat4(0.f);
   m_lastShadedNodesRevision = 0;

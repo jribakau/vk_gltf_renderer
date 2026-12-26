@@ -272,6 +272,11 @@ rs::RetainedScene& GltfRenderer::hostScene()
   return *m_resources.retainedScene;
 }
 
+size_t GltfRenderer::texturesLeft() const
+{
+  return m_resources.retainedGpu ? m_resources.retainedGpu->residency().queuedDecodes() : 0;
+}
+
 void GltfRenderer::replaceHostScene()
 {
   rs::RetainedScene& store = hostScene();

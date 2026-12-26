@@ -89,6 +89,7 @@ src/
 ├── renderer_rasterizer.cpp/hpp # Forward PBR rasterizer (see The rasterizer)
 ├── rendering_mode.hpp          # Which of the two draws
 ├── gi_probes.cpp/hpp           # The raster's bounced light: its probes on the device and the passes that update them
+│                               #   (they start over until a new scene's first textures are in)
 ├── gi_schedule.hpp             # ...which of them a frame updates (unit-tested)
 ├── light_clusters.cpp/hpp      # The raster's light lists: their table on the device and the pass that fills it
 ├── shadow_fit.hpp              # Where the raster's sun shadow map goes (unit-tested)

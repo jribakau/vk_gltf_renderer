@@ -196,6 +196,7 @@ private:
 
   // The light bounced about the scene, which the main pass shades with in the environment's place
   GiProbes m_giProbes;
+  bool     m_texturesCame = false;  // the scene's first textures: until then what it bounces is the stand-in's colour
 
   // Depth prepass and occlusion pass (raster_occlusion.slang). The prepass draws the opaque surfaces'
   // depth and a G-buffer (position, normal), so the main pass shades each pixel once; the occlusion

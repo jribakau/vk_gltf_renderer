@@ -452,6 +452,8 @@ public:
   // feeds the store, the renderer keeps it resident and draws it, with no CPU glTF scene beside it.
   // The store lives for the session, so its handles stay unique. Application thread only.
   rs::RetainedScene& hostScene() override;
+  // How many of its textures are still being decoded; magenta stands in for each (0 before the first sync)
+  size_t texturesLeft() const;
   bool               feedsHostScene() const override { return m_resources.hostFed; }
   // A scene replace of what the host fed (a composition): waits for the device, drops the pending
   // picks, and makes the store resident whole. The selection stays where its entity still is.
