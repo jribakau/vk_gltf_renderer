@@ -1074,6 +1074,7 @@ struct TonedBox
         .nextJob = [this] { return uint64_t(++asked); },
         .job     = [](uint64_t, const fv::Json&) {},
         .texture = [this](const fv::build::TextureRequest& req, bool) -> std::optional<fv::build::TextureImage> {
+          started++;
           gate.wait();
           cooks++;
           if(failing)
@@ -1107,6 +1108,17 @@ struct TonedBox
   void tone(const char* color = "#aa7755")
   {
     materials->set({{"material", {"m:" + std::to_string(body), "m:" + std::to_string(head)}}, {"values", {{"tone", color}}}});
+  }
+
+  // a bake's thread has come to its first texture, which it then makes whatever is asked for next
+  void begun()
+  {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while(started == 0)
+    {
+      ASSERT_LT(std::chrono::steady_clock::now(), end) << "no bake began";
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
 
   // what's been posted back, once a bake has
@@ -1156,6 +1168,7 @@ struct TonedBox
   std::set<std::string>                          gone;    // rels whose files aren't there
   std::atomic<int>                               asked{0};   // the bakes started
   std::atomic<int>                               cooks{0};   // the textures they made
+  std::atomic<int>                               started{0}; // ... and those they began, the gate still shut or not
   std::atomic<int>                               notices{0};
   std::atomic<bool>                              failing{false};
   std::promise<void>                             opened;
@@ -1326,6 +1339,7 @@ TEST(FvMaterialsBake, ADragMakesTheFirstAndTheLastNotEveryStep)
   b.close();
   b.tone("#100000");
   EXPECT_EQ(b.asked, 1);
+  b.begun();
   for(const char* step : {"#200000", "#300000", "#400000", "#500000"})
     b.tone(step);
   EXPECT_EQ(b.asked, 1);
@@ -1358,6 +1372,7 @@ TEST(FvMaterialsBake, AColourDraggedBackTakesTheBakeInFlight)
   b.attach();
   b.close();
   b.tone("#100000");
+  b.begun();
   b.tone("#200000");
   b.tone("#100000");
   b.opened.set_value();
