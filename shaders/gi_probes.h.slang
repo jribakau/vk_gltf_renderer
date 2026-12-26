@@ -23,7 +23,7 @@
 
 NAMESPACE_SHADERIO_BEGIN()
 
-static const int GI_CASCADES = 4;
+static const int GI_CASCADES = 5;
 // Probes along each axis of a cascade
 static const int GI_NX = 24;
 static const int GI_NY = 12;
