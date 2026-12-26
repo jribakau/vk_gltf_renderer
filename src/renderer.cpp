@@ -332,8 +332,11 @@ void GltfRenderer::onAttach(nvapp::Application* app)
 
   m_pathTracer.createPipeline(m_resources);
   m_rasterizer.createPipeline(m_resources);
-  // the RTX pipeline the first path-traced frame needs, built on a thread while the app starts
-  m_pathTracer.startPipelineWarm(m_resources);
+  // the RTX pipeline the first path-traced frame needs, built on a thread while the app starts. Not where the
+  // rasterizer draws: closing waits for that thread, minutes after a renderer update, for what was never
+  // drawn (a run stopped meanwhile keeps none of it, so the next one waited too)
+  if(m_resources.settings.renderSystem == RenderingMode::ePathtracer)
+    m_pathTracer.startPipelineWarm(m_resources);
 
   // ===== Visual Helpers (Grid + Transform Gizmo) =====
   {

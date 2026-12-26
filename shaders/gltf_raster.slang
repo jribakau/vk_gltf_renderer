@@ -192,6 +192,41 @@ RasterBounced bouncedTexel(int2 q)
   return {g_occlusion.Load(int4(q, RASTER_LAYER_LIGHT, 0)), g_occlusion.Load(int4(q, RASTER_LAYER_COLOUR, 0))};
 }
 
+// The bounced light of rasterOcclusion, from the four texels at `base`, `f` the way to the farther ones. A loop of
+// its own, before the shadows' (raster_occlusion.slang, accumulateLight, has why).
+RasterBounced upsampledBounced(int2 base, float2 f, int2 size, SeenPlane plane, float depth)
+{
+  RasterBounced sum          = rasterBouncedNone();
+  float         weight       = 0.0;
+  int2          nearest      = int2(-1);
+  float         nearestDelta = 1e30;
+  for(int i = 0; i < 4; i++)
+  {
+    const int2  o  = int2(i & 1, i >> 1);
+    const int2  q  = clamp(base + o, int2(0), size - 1);
+    const float qd = g_occlusion.Load(int4(q, 0, 0)).y;
+    if(qd <= 0.0)
+      continue;
+    if(abs(qd - depth) < nearestDelta)
+    {
+      nearestDelta = abs(qd - depth);
+      nearest      = q;
+    }
+    const float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) * samePlane(plane, q, qd);
+    if(w <= 0.0)
+      continue;
+    const RasterBounced b = bouncedTexel(q);
+    sum.light += w * b.light;
+    sum.colour += w * b.colour;
+    weight += w;
+  }
+  if(weight >= 1e-3)
+    return {sum.light / weight, sum.colour / weight};
+  if(nearest.x >= 0 && nearestDelta <= 0.03 * depth)
+    return bouncedTexel(nearest);
+  return rasterBouncedNone();
+}
+
 // The occlusion pass's result at a fragment: a bilinear upsample of its half-resolution texels, each
 // weighted by how near it is to the plane of the fragment's surface (`N`, the triangle's normal), so
 // nothing comes across a silhouette or round a corner; where none is on it (a hair's ribbons, thinner than
@@ -212,10 +247,11 @@ bool rasterOcclusion(float2 fragCoord, float3 worldPos, float3 N, int cluster, o
   const int2      base  = int2(floor(u));
   const float2    f     = u - float2(base);
   const SeenPlane plane = seenPlane(worldPos, N);
+  if(pushConst.bouncedFrames > 0)
+    bounced = upsampledBounced(base, f, int2(size.xy), plane, d);
   RasterOcclusion sum = rasterOcclusionNone();
   for(int i = 0; i < RASTER_SHADOW_LAYERS; i++)
     sum.layers[i] = float4(0.0);
-  RasterBounced sumBounced = rasterBouncedNone();
   float wsum         = 0.0;
   int2  nearest      = int2(-1);
   float nearestDelta = 1e30;
@@ -237,9 +273,6 @@ bool rasterOcclusion(float2 fragCoord, float3 worldPos, float3 N, int cluster, o
     const RasterOcclusion t = occlusionTexel(q, cluster);
     for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
       sum.layers[l] += w * t.layers[l];
-    const RasterBounced b = bouncedTexel(q);
-    sumBounced.light += w * b.light;
-    sumBounced.colour += w * b.colour;
     wsum += w;
   }
   if(wsum < 1e-3)
@@ -247,13 +280,10 @@ bool rasterOcclusion(float2 fragCoord, float3 worldPos, float3 N, int cluster, o
     if(nearest.x < 0)
       return false;
     occ = occlusionTexel(nearest, cluster);
-    if(nearestDelta <= 0.03 * d)
-      bounced = bouncedTexel(nearest);
     return true;
   }
   for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
     occ.layers[l] = sum.layers[l] / wsum;
-  bounced = {sumBounced.light / wsum, sumBounced.colour / wsum};
   return true;
 }
 
@@ -1169,6 +1199,47 @@ GroundVertexOutput vertexGroundMain(uint vertexId: SV_VertexID)
   return output;
 }
 
+// A world-space point on the pixel's camera ray at NDC depth `z`.
+float3 unprojectPixel(float2 ndc, float z)
+{
+  float4 v = mul(float4(ndc, z, 1.0), pushConst.frameInfo.projInv);
+  v /= v.w;
+  return mul(float4(v.xyz, 1.0), pushConst.frameInfo.viewInv).xyz;
+}
+
+#ifdef HAS_DLSS_MOTION
+// The same triangle at the far end of the depth, where nothing has been drawn
+[shader("vertex")]
+GroundVertexOutput vertexFarMain(uint vertexId: SV_VertexID)
+{
+  const float2       uv = float2(float((vertexId << 1) & 2), float(vertexId & 2));
+  GroundVertexOutput output;
+  output.position = float4(uv * 2.0 - 1.0, 1.0, 1.0);
+  return output;
+}
+
+struct FarOutput
+{
+  float2 motion : SV_TARGET2;
+};
+
+// The motion of what is endlessly far, the sky or the dark in its place: the eye's turning. Without it DLSS
+// takes the backdrop for standing still on the screen, and what moves before it leaves its picture there.
+[shader("fragment")]
+FarOutput fragmentFarMain(GroundVertexOutput input)
+{
+  SceneFrameInfo* fi  = pushConst.frameInfo;
+  const float2    ndc = (input.position.xy / fi.imageSize) * 2.0 - 1.0 + fi.jitter * (2.0 / fi.imageSize);
+  const float4    dir = float4(normalize(unprojectPixel(ndc, 0.75) - unprojectPixel(ndc, 0.25)), 0.0);
+  const float4    now = mul(dir, fi.viewProjMatrix);
+  const float4    was = mul(dir, fi.prevMVP);
+  FarOutput       output;
+  // (behind the eye a frame ago, or no perspective: none to tell)
+  output.motion = now.w * was.w > 1.0e-8 ? calculateMotionVector(now, was, fi.imageSize) : float2(0.0);
+  return output;
+}
+#endif
+
 struct GroundOutput
 {
   float4 color : SV_TARGET0;
@@ -1178,14 +1249,6 @@ struct GroundOutput
 #endif
   float depth : SV_Depth;
 };
-
-// A world-space point on the pixel's camera ray at NDC depth `z`.
-float3 unprojectPixel(float2 ndc, float z)
-{
-  float4 v = mul(float4(ndc, z, 1.0), pushConst.frameInfo.projInv);
-  v /= v.w;
-  return mul(float4(v.xyz, 1.0), pushConst.frameInfo.viewInv).xyz;
-}
 
 // Intersect the pixel's ray with the plane and draw it there, with its own depth, so the scene
 // occludes it and it occludes what is under it. A floor is lit as the path tracer lights its plane

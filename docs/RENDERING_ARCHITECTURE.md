@@ -640,7 +640,8 @@ sunny day, metered from the frame (`src/exposure_adapt_vk.hpp`; the arithmetic a
 `src/exposure_adapt.hpp`). Off by default: the Camera tab's Adapt to the view (the lighting's
 `tonemap.adapt`, protocol 84; `tmAdapt`), in Simple and Auto, not Manual. Play mode turns on an eye of
 its own while it runs (`HostRenderer::setPlayEye`), whatever the tab says; X while playing, or
-play.start's `eye` false (the app's saved choice), leaves it off.
+play.start's `eye` false (the app's saved choice), leaves it off. How far a view opens in the dark can be
+limited (`tmAdaptUp`): a game's night that is to stay black where no lamp reaches asks for a few stops.
 
 - **The meter:** nvpro's tone mapper histogram (`nvshaders::Tonemapper::cmdHistogram`, the Histogram
   pass alone) of the image the tone mapper takes, before the lens, bloom and local exposure, counted
@@ -1292,7 +1293,8 @@ the app's Display › Pixel readout, where a click reads out instead of selectin
 
 The driver's cold build of the path tracer is what the app's "Building shaders" badge waits on after a
 shader change (the start-up warm-ups, `PathTracer::startPipelineWarm`, a thread for each embedded build)
-and what a variant's first use waits on. A rebuild that leaves the shaders alone builds nothing: the
+and what a variant's first use waits on. A run that starts on the rasterizer warms nothing up: closing would
+wait for it, so there the first switch to the path tracer after such a change is what waits. A rebuild that leaves the shaders alone builds nothing: the
 driver's cache (<cacheDir>/driver) is keyed by the SPIR-V, not by the exe.
 
 - **What costs:** the ray tracing pipeline's raygen shader is one function. NVIDIA's compiler inlines

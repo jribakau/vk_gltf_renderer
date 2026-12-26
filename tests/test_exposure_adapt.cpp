@@ -92,6 +92,12 @@ TEST(ExposureAdapt, AViewTheExposureSuitsMovesNothingADarkOneOpensItUp)
   }
   EXPECT_FLOAT_EQ(A::adaptationFor(-16.0F), A::kCamera.mostUp);
   EXPECT_FLOAT_EQ(A::adaptationFor(8.0F), -A::kCamera.mostDown);
+  // a night kept dark: opened by no more than it is told to, and closed for a lamp as ever (tmAdaptUp)
+  A::Tuning night = A::kCamera;
+  night.mostUp    = 2.0F;
+  EXPECT_FLOAT_EQ(A::adaptationFor(-16.0F, night), 2.0F);
+  EXPECT_FLOAT_EQ(A::adaptationFor(-2.0F, night), A::adaptationFor(-2.0F));
+  EXPECT_FLOAT_EQ(A::adaptationFor(4.0F, night), A::adaptationFor(4.0F));
   // the barn of 2026-11-15, nine stops under mid grey, is shown about two and a half under
   EXPECT_NEAR(-9.0F + A::adaptationFor(-9.0F), -2.6F, 0.05F);
 }

@@ -59,7 +59,8 @@ static const float GI_MAX_COUNT = 32.0F;
 static const float GI_CHANGED_COUNT = 1.0F;
 // The most a ray brings a probe, against the brightest it holds on the mean: what is thousands of times as
 // bright as the room, met by one ray in as many rounds, would light the probe's whole surroundings for all
-// of them, a pale blob on the wall by it
+// of them, a pale blob on the wall by it. A pick has the same bound, by the share of the ball it stands for
+// (giCapped).
 static const float GI_BRIGHTEST_RAY = 64.0F;
 // How fast that is judged, and how one-sided its rounds must be (test_gi_probes.cpp has what these give)
 static const float GI_TREND_RATE    = 0.0625F;
@@ -507,6 +508,17 @@ inline GiTrend giFollow(GiTrend t, float now, float was, bool first)
 inline bool giChanging(GiTrend t, float was)
 {
   return abs(t.drift) > GI_TREND_ONE_WAY * t.scatter + 0.002F * was;
+}
+
+// What a ray or a pick brings, `l` the radiance of the share of the ball it stands for, cut to the most a probe
+// takes that holds `most` on the mean (GI_BRIGHTEST_RAY; 0: it holds nothing). Bounding what is *added* to the
+// mean instead would starve a probe few of the lamps reach: with less than a pick a round getting through, and
+// that one cut to what is held, it holds less after every round.
+inline float3 giCapped(float3 l, float most)
+{
+  const float top = max(l.x, max(l.y, l.z));
+  const float cap = most * GI_BRIGHTEST_RAY;
+  return cap > 0.0F && top > cap ? l * (cap / top) : l;
 }
 
 // How many rounds' worth a probe keeps before a new one is added, of the `held` it has: none if it is

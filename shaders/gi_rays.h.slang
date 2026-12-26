@@ -11,6 +11,7 @@
 // (gi_probes.slang) and the occlusion pass (raster_occlusion.slang), which sends a few from each texel. Reads the
 // including shader's g_tlas, textures and pushConst (frameInfo, gltfScene, probes, eye).
 
+#include "dlss_util.h"  // EnvBRDFApprox2
 #include "gi_probes.h.slang"
 #include "glow_lights.h.slang"
 
@@ -228,57 +229,80 @@ GiSample giGlowRest(float3 p, float offset, inout uint seed)
   return s;
 }
 
+// One light picked out of those offered, by what each would bring: a lone random number, used again for each
+// offer. (Two of these, not arrays with a place for each: in the occlusion pass those came back with next to
+// none of the lamps' light, with NVIDIA's driver 621.47, though the probes' pass had it all.)
+struct GiPicked
+{
+  float3 light;
+  float3 dir;
+  float  dist;
+  uint   mask;
+  float  sum;
+  float  weight;
+  float  u;
+
+  [mutating]
+  void offer(float3 brings, float3 from, float far, uint sees)
+  {
+    const float w = max(brings.x, max(brings.y, brings.z));
+    if(!(w > 0.0))
+      return;
+    sum += w;
+    const float share = w / sum;
+    if(u < share)
+    {
+      u /= share;
+      weight = w;
+      light  = brings;
+      dir    = from;
+      dist   = far;
+      mask   = sees;
+    }
+    else
+      u = (u - share) / max(1.0 - share, 1.0e-6);
+  }
+
+  // What of all those offered arrives at `p`, as the one picked stands for them
+  float3 arrives(float3 p)
+  {
+    if(!(weight > 0.0))
+      return float3(0.0);
+    return light * (sum / weight) * rayVisibility(p, dir, dist, mask);
+  }
+};
+
 // The light that reaches `p`, a surface of normal `n`, from the scene's lights but those close to it
-// (GI_LAMP_NEAR), over pi. A ray to one
-// sun and one to one lamp, each picked by what it would bring: the cost is the same for one lamp or a
-// hundred, and the mean is all of them.
+// (GI_LAMP_NEAR), over pi. A ray to one sun and one to one lamp, each picked by what it would bring: the
+// cost is the same for one lamp or a hundred, and the mean is all of them.
 float3 giDirectLight(GltfRenderNode* node, float3 p, float3 n, float offset, inout uint seed)
 {
   SceneFrameInfo* fi        = pushConst.frameInfo;
   GltfScene*      scene     = pushConst.gltfScene;
   const int       numLights = scene.numLights + (fi.rendererSunLight != 0 ? 1 : 0);
-  float           sum[2]    = {0.0, 0.0};
-  float           weight[2] = {0.0, 0.0};
-  float3          light3[2] = {float3(0.0), float3(0.0)};
-  float3          dir[2]    = {float3(0.0), float3(0.0)};
-  float           dist[2]   = {0.0, 0.0};
-  uint            mask[2]   = {0u, 0u};
-  float           u[2]      = {rand(seed), rand(seed)};
+  GiPicked        sun       = {};
+  GiPicked        lamp      = {};
+  sun.u                     = rand(seed);
+  lamp.u                    = rand(seed);
   for(int i = 0; i < numLights; i++)
   {
     GltfLight light = (i >= scene.numLights) ? makeSkySunLight(fi) : scene.lights[i];
     applySkySunLight(light, i, fi);
     if(node != nullptr && (node.unlit & light.litBit) != 0)
       continue;
+    const bool         far     = light.type == LightType::eLightTypeDirectional;
     const LightContrib contrib = singleLightContribution(light, p, n);
-    if(light.type != LightType::eLightTypeDirectional && contrib.distance < GI_LAMP_NEAR)
+    if(!far && contrib.distance < GI_LAMP_NEAR)
       continue;  // its bright spot: giLampSpot's
-    const float3       arrives = contrib.intensity * max(dot(n, -contrib.incidentVector), 0.0) * evalIesFactor(scene, light, p);
-    const float        w       = max(arrives.x, max(arrives.y, arrives.z));
-    if(!(w > 0.0))
-      continue;
-    const int   k = light.type == LightType::eLightTypeDirectional ? 0 : 1;
-    sum[k] += w;
-    const float share = w / sum[k];
-    if(u[k] < share)
-    {
-      u[k] /= share;
-      weight[k] = w;
-      light3[k] = arrives;
-      dir[k]    = -contrib.incidentVector;
-      dist[k]   = k == 0 ? 1.0e30 : max(contrib.distance - light.radius, 0.0);
-      mask[k]   = light.shadowMask & uint(SHADOW_RAY_INSTANCES);
-    }
+    const float3 arrives = contrib.intensity * max(dot(n, -contrib.incidentVector), 0.0) * evalIesFactor(scene, light, p);
+    const float  dist    = far ? 1.0e30 : max(contrib.distance - light.radius, 0.0);
+    const uint   mask    = light.shadowMask & uint(SHADOW_RAY_INSTANCES);
+    if(far)
+      sun.offer(arrives, -contrib.incidentVector, dist, mask);
     else
-      u[k] = (u[k] - share) / max(1.0 - share, 1.0e-6);
+      lamp.offer(arrives, -contrib.incidentVector, dist, mask);
   }
-  float3 result = float3(0.0);
-  for(int k = 0; k < 2; k++)
-  {
-    if(weight[k] > 0.0)
-      result += light3[k] * (sum[k] / weight[k]) * rayVisibility(p + n * offset, dir[k], dist[k], mask[k]);
-  }
-  return result * M_1_PI;
+  return (sun.arrives(p + n * offset) + lamp.arrives(p + n * offset)) * M_1_PI;
 }
 
 // What a matt surface at `p` sends back of the light on it: the lights', and what the probes know of the rest
@@ -381,7 +405,11 @@ GiHit giMeet(float3 origin, float3 dir, float maxT, uint mask, float spread, ino
   mesh.masks              = hit.masks;
   const PbrMaterial mat   = evaluateMaterial(material, mesh, allImages, allSamplers, pushConst.gltfScene->textureInfos);
   h.nrm                   = dot(hit.nrm, dir) > 0.0 ? hit.geonrm : hit.nrm;
-  h.albedo                = mat.baseColor;  // (a metal's reflection counts as matt)
+  // What it sends on of the light on it, as if all of it were matt: its colour, and what the gloss on it adds.
+  // A metal's reflection is its colour's.
+  const float  step       = (mat.ior2 - mat.ior1) / (mat.ior2 + mat.ior1);
+  const float3 gloss      = EnvBRDFApprox2(min(step * step * mat.specularColor, float3(1.0)) * mat.specular, mat.roughness.x, dot(h.nrm, dir));
+  h.albedo                = lerp(mat.baseColor * (1.0 - gloss) + gloss, mat.baseColor, mat.metallic);
   h.emissive              = mat.emissive;
   return h;
 }

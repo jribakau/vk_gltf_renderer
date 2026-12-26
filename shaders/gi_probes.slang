@@ -136,10 +136,7 @@ void blendMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
   for(int i = 0; i < GI_RAYS; i++)
   {
     const float3 d    = roundRay(place, i);
-    float3       l    = float3(asfloat(from[i * 4]), asfloat(from[i * 4 + 1]), asfloat(from[i * 4 + 2]));
-    const float  top  = max(l.x, max(l.y, l.z));
-    if(held > 0.0 && most > 0.0 && top > most * GI_BRIGHTEST_RAY)
-      l *= most * GI_BRIGHTEST_RAY / top;
+    const float3 l    = giCapped(float3(asfloat(from[i * 4]), asfloat(from[i * 4 + 1]), asfloat(from[i * 4 + 2])), held > 0.0 ? most : 0.0);
     const float  t    = asfloat(from[i * 4 + 3]);
     const float  each = 1.0 / float(GI_RAYS);
     light[0] += l * each;
@@ -159,12 +156,10 @@ void blendMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
   for(int i = 0; i < picks; i++)
   {
     // what one sends, over the whole ball a mean is taken over
-    uint*        at  = from + 4 * GI_RAYS + 8 * i;
-    const float3 d   = float3(asfloat(at[4]), asfloat(at[5]), asfloat(at[6]));
-    float3       l   = float3(asfloat(at[0]), asfloat(at[1]), asfloat(at[2])) / (4.0 * M_PI * float(i < GI_SPOTS ? GI_SPOTS : GI_GLOWS));
-    const float  top = max(l.x, max(l.y, l.z)) * float(GI_RAYS);
-    if(held > 0.0 && most > 0.0 && top > most * GI_BRIGHTEST_RAY)
-      l *= most * GI_BRIGHTEST_RAY / top;
+    uint*        at = from + 4 * GI_RAYS + 8 * i;
+    const float3 d  = float3(asfloat(at[4]), asfloat(at[5]), asfloat(at[6]));
+    const float3 l  = giCapped(float3(asfloat(at[0]), asfloat(at[1]), asfloat(at[2])) / (4.0 * M_PI), held > 0.0 ? most : 0.0)
+                     / float(i < GI_SPOTS ? GI_SPOTS : GI_GLOWS);
     light[0] += l;
     light[1] += l * d.x;
     light[2] += l * d.y;

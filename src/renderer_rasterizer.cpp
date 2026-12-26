@@ -142,7 +142,7 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                 &m_aoRays, Persist::eNo, 0, 16);
   settings->add({.name            = "rasterBounceRays",
                  .help            = "Rasterizer: rays per texel that gather the light bounced off the surfaces about (0: none, "
-                                    "and what the probes hold lights every pixel). Unfinished: may turn the picture green",
+                                    "and what the probes hold lights every pixel)",
                  .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
                 &m_bounceRays, Persist::eNo, 0, 16);
   settings->add({.name            = "rasterHistory",
@@ -277,6 +277,10 @@ void Rasterizer::onDetach(Resources& resources)
   vkDestroyShaderEXT(m_device, m_shadowFragmentShader, nullptr);
   vkDestroyShaderEXT(m_device, m_groundVertexShader, nullptr);
   vkDestroyShaderEXT(m_device, m_groundFragmentShader, nullptr);
+#if defined(USE_DLSS)
+  vkDestroyShaderEXT(m_device, m_farVertexShader, nullptr);
+  vkDestroyShaderEXT(m_device, m_farFragmentShader, nullptr);
+#endif
   vkDestroyShaderEXT(m_device, m_prepassFragmentShader, nullptr);
 
   m_giProbes.deinit(resources);
@@ -1081,6 +1085,10 @@ bool Rasterizer::compileShader(Resources& resources, bool fromFile)
   vkDestroyShaderEXT(device, m_shadowFragmentShader, nullptr);
   vkDestroyShaderEXT(device, m_groundVertexShader, nullptr);
   vkDestroyShaderEXT(device, m_groundFragmentShader, nullptr);
+#if defined(USE_DLSS)
+  vkDestroyShaderEXT(device, m_farVertexShader, nullptr);
+  vkDestroyShaderEXT(device, m_farFragmentShader, nullptr);
+#endif
   vkDestroyShaderEXT(device, m_prepassFragmentShader, nullptr);
 
   const auto create = [&](const char* entry, VkShaderStageFlagBits stage, VkShaderEXT* out) {
@@ -1103,6 +1111,12 @@ bool Rasterizer::compileShader(Resources& resources, bool fromFile)
   NVVK_DBG_NAME(m_groundVertexShader);
   create("fragmentGroundMain", VK_SHADER_STAGE_FRAGMENT_BIT, &m_groundFragmentShader);
   NVVK_DBG_NAME(m_groundFragmentShader);
+#if defined(USE_DLSS)
+  create("vertexFarMain", VK_SHADER_STAGE_VERTEX_BIT, &m_farVertexShader);
+  NVVK_DBG_NAME(m_farVertexShader);
+  create("fragmentFarMain", VK_SHADER_STAGE_FRAGMENT_BIT, &m_farFragmentShader);
+  NVVK_DBG_NAME(m_farFragmentShader);
+#endif
   create("fragmentPrepassMain", VK_SHADER_STAGE_FRAGMENT_BIT, &m_prepassFragmentShader);
   NVVK_DBG_NAME(m_prepassFragmentShader);
 
@@ -1509,7 +1523,33 @@ void Rasterizer::renderOpaqueOnly(VkCommandBuffer cmd, Resources& resources, VkE
   // which then sort over a floor already in the image.
   if(resources.settings.useInfinitePlane)
     renderGround(cmd, resources);
+#if defined(USE_DLSS)
+  renderFarMotion(cmd);
+#endif
 }
+
+#if defined(USE_DLSS)
+//--------------------------------------------------------------------------------------------------
+// The motion of the backdrop, for DLSS: a fullscreen triangle at the far end of the depth, which passes only
+// where no surface is, and writes the motion image alone. The backdrop itself is drawn before the scene, and
+// by a compute shader or a clear, which have no motion to give.
+void Rasterizer::renderFarMotion(VkCommandBuffer cmd)
+{
+  m_dynamicPipeline.cmdBindShaders(cmd, {.vertex = m_farVertexShader, .fragment = m_farFragmentShader});
+  vkCmdSetVertexInputEXT(cmd, 0, nullptr, 0, nullptr);
+  vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+  vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+  vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_EQUAL);
+  vkCmdSetDepthWriteEnable(cmd, VK_FALSE);
+  std::vector<VkColorComponentFlags> motionAlone(m_dynamicPipeline.colorWriteMasks.size(), 0);
+  motionAlone.back() = m_dynamicPipeline.colorWriteMasks.back();
+  vkCmdSetColorWriteMaskEXT(cmd, 0, uint32_t(motionAlone.size()), motionAlone.data());
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdSetColorWriteMaskEXT(cmd, 0, uint32_t(m_dynamicPipeline.colorWriteMasks.size()), m_dynamicPipeline.colorWriteMasks.data());
+  vkCmdSetDepthCompareOp(cmd, m_dynamicPipeline.depthStencilState.depthCompareOp);
+  vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
+}
+#endif
 
 //--------------------------------------------------------------------------------------------------
 // One fullscreen triangle; the fragment shader intersects the pixel's ray with the plane and writes

@@ -14,6 +14,8 @@ void ExposureAdapt::registerParameters(SettingsRegistry* settings)
   // Not persisted: the host sends it with the lighting (fv_lighting.cpp), after every load too
   settings->add({"tmAdapt", "Tonemapper: the exposure adapts to the view, metered from the frame [Off:0, On:1]"}, &m_on,
                 Persist::eNo, 0, 1);
+  settings->add({"tmAdaptUp", "Tonemapper: the most stops tmAdapt opens the exposure in the dark; what is darker still stays dark"},
+                &m_mostUp, Persist::eNo, 0.0F, 16.0F);
 }
 
 void ExposureAdapt::deinit(Resources& resources)
