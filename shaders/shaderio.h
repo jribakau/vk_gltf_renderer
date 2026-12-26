@@ -227,6 +227,8 @@ enum Visualization
   eObjectId,          // which part of which prop: a figure's body, each garment, the hair (GltfRenderNode::ownerID)
   eTriangleSize,      // how large the mesh's triangles are, on a log scale (triangleSizeRamp, viridis)
   eBackFacingNormal,  // where the shading normal turns away from the eye, the bump past the silhouette
+  // The rasterizer's light (gltf_raster.slang); the path tracer draws its picture
+  eLightProbes,  // the nearest probes: green those that light it, red those shut in something, blue those not yet known
 };
 
 

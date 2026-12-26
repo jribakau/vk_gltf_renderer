@@ -110,10 +110,13 @@ inline float giMaxDepth(float spacing)
   return 2.6F * spacing;
 }
 
+// `i` modulo `n`, 0 to n - 1. No remainder of a negative number is taken: Vulkan leaves that undefined
+// (OpSRem), and an NVIDIA GPU takes it as unsigned
 inline int giWrap(int i, int n)
 {
-  const int m = i % n;
-  return m < 0 ? m + n : m;
+  if(i >= 0)
+    return i % n;
+  return n - 1 - (-1 - i) % n;
 }
 
 // The first word of the row of grid point (x, y, z) of `cascade`
@@ -421,6 +424,33 @@ inline GiLight giGather(uint* table, float3 eye, float3 p, float3 n, float3 v)
       break;
   }
   return sum;
+}
+
+// The eight probes a surface at `p` reads first, as a colour (Visualization::eLightProbes): red the share
+// of them shut in something, green the share that lights it, blue the share not yet known
+inline float3 giState(uint* table, float3 eye, float3 p, float3 n, float3 v)
+{
+  int c = 0;
+  while(c < GI_CASCADES - 1 && giWithin(giFloat(table[0]), c, eye, p) <= 0.0F)
+    c++;
+  const float  s     = giSpacing(giFloat(table[0]), c);
+  const float3 at    = p + (n * GI_NORMAL_BIAS + v * GI_VIEW_BIAS) * s;
+  float3       state = float3(0.0F, 0.0F, 0.0F);
+  for(int i = 0; i < 8; i++)
+  {
+    const int  x     = int(floor(at.x / s)) + (i & 1);
+    const int  y     = int(floor(at.y / s)) + ((i >> 1) & 1);
+    const int  z     = int(floor(at.z / s)) + (i >> 2);
+    const int  row   = giRow(c, x, y, z);
+    const bool known = int(table[row]) == x && int(table[row + 1]) == y && int(table[row + 2]) == z && giFloat(table[row + GI_COUNT]) > 0.0F;
+    if(!known)
+      state.z += 0.125F;
+    else if(giFloat(table[row + GI_SOLID]) > GI_MAX_SOLID)
+      state.x += 0.125F;
+    else
+      state.y += 0.125F;
+  }
+  return state;
 }
 
 // What a surface has about it: the probes' light, whole however many of them knew it, and how far out of

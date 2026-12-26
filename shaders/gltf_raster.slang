@@ -668,6 +668,12 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 
   const float3 V = -worldRayDirection;
 
+  if(pushConst.frameInfo.visualization == Visualization::eLightProbes && pushConst.giProbes != nullptr)
+  {
+    output.color = float4(giState(pushConst.giProbes, cameraPos, hit.pos, hit.geonrm, V), 1.0);
+    return output;
+  }
+
   // The occlusion pass's ambient occlusion and shadows. A blended surface (the prepass does not draw
   // one) traces its own where the pass has nothing; anything else takes none there: the pass covers
   // it but at the edge of a thin surface over the background, and a trace here costs ~60 ms a ray.
