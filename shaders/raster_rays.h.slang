@@ -30,8 +30,11 @@ float interleavedGradientNoise(float2 pixel)
 float2 rasterNoise(float2 pixel, int k)
 {
   const int frame = pushConst.frameInfo.rasterFrame & 1023;
-  return float2(interleavedGradientNoise(pixel + 5.588238 * float(frame & 63) + float2(7.0, 3.0) * float(k)),
-                frac(interleavedGradientNoise(pixel.yx + float2(113.5 + 11.0 * float(k), 47.7)) + 0.61803399 * float(frame)));
+  const float2 start = float2(interleavedGradientNoise(pixel + float2(7.0, 3.0) * float(k)),
+                              interleavedGradientNoise(pixel.yx + float2(113.5 + 11.0 * float(k), 47.7)));
+  // (from frame to frame by the R2 sequence, whose pairs fill the square evenly. Two steps nearly alike keep a
+  // pixel's pairs on one line, and 32 frames of them are worth no more than chance's)
+  return frac(start + float(frame) * float2(0.75487767, 0.56984029));
 }
 
 // The i-th of n points of a disk of radius 1, even over it across the frames: a Vogel disk's, turned by the
