@@ -11,6 +11,7 @@
 #include "get_hit.h.slang"
 #include "nvshaders/functions.h.slang"  // orthonormalBasis
 #include "light_clusters.h.slang"
+#include "glow_lights.h.slang"
 #include "scene_rays.h.slang"
 
 // How far the traced ambient occlusion reaches, in metres
@@ -88,6 +89,29 @@ float rayTracedShadow(int lightIndex, GltfLight light, HitState hit, float3 geoN
     lit += rayVisibility(origin, normalize(toLight + o.x * t + o.y * b), maxT, mask);
   }
   return lit / float(rays);
+}
+
+// ... and an emitter's, to points of the sides it has toward the hit. Those under the surface's horizon count
+// for nothing: glowSeen has left their light out.
+float rayTracedGlowShadow(int place, GlowLight glow, HitState hit, float3 geoNormal, float2 pixel, int rays)
+{
+  const float3 n      = dot(geoNormal, glow.center - hit.pos) < -glow.radius ? -geoNormal : geoNormal;
+  const float3 origin = (dot(hit.nrm, n) > 0.0 ? hit.shadowPos : hit.pos) + n * max(2.0 * hit.offsetDistance, 1e-5);
+  const float2 noise  = rasterNoise(pixel, 2 + place);
+  const float3 first  = float3(noise, frac(noise.x * 7.31 + noise.y * 3.77));
+  float        lit    = 0.0;
+  int          count  = 0;
+  for(int i = 0; i < rays; ++i)
+  {
+    // (Roberts' R3 sequence: even over the sides for a few points as for many)
+    const float3 to = glowPoint(glow, origin, frac(first + float(i) * float3(0.8191725, 0.6710436, 0.5497005))) - origin;
+    const float  d  = length(to);
+    if(!(dot(to, n) > 0.0) || !(d > 1e-4))
+      continue;
+    lit += rayVisibility(origin, to / d, d * 0.998, uint(SHADOW_RAY_INSTANCES));
+    count++;
+  }
+  return count > 0 ? lit / float(count) : 1.0;
 }
 
 // How open the hemisphere over `N` is within `radius`: `rays` cosine-distributed rays on a disk turned
@@ -313,18 +337,18 @@ float samePlane(SeenPlane s, int2 texel, float depth)
   return d > 0.0 && depth > 0.0 ? saturate(1.0 - abs(depth - d) / (SAME_SURFACE * depth)) : 0.0;
 }
 
-// Octahedral normal encoding in 32 bits (16 per axis), for the prepass's G-buffer
+// Octahedral normal encoding in 31 bits (16 and 15), for the prepass's G-buffer; the last bit is left 0
 uint packOctNormal(float3 n)
 {
   n /= abs(n.x) + abs(n.y) + abs(n.z);
   float2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-  const uint2 q = uint2(round(saturate(e * 0.5 + 0.5) * 65534.0));  // 65535 never: 0xFFFFFFFF is "no surface"
+  const uint2 q = uint2(round(saturate(e * 0.5 + 0.5) * float2(65534.0, 32766.0)));  // (never all ones: that is "no surface")
   return q.x | (q.y << 16);
 }
 
 float3 unpackOctNormal(uint p)
 {
-  const float2 e = float2(float(p & 0xFFFFu), float(p >> 16)) / 65534.0 * 2.0 - 1.0;
+  const float2 e = float2(float(p & 0xFFFFu), float((p >> 16) & 0x7FFFu)) / float2(65534.0, 32766.0) * 2.0 - 1.0;
   float3       n = float3(e, 1.0 - abs(e.x) - abs(e.y));
   if(n.z < 0.0)
     n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
@@ -332,5 +356,7 @@ float3 unpackOctNormal(uint p)
 }
 
 static const uint RASTER_GBUFFER_EMPTY = 0xFFFFFFFFu;
+// The last bit of the G-buffer's normal: the surface may let light through, so that lights behind it count
+static const uint RASTER_GBUFFER_THROUGH = 0x80000000u;
 
 #endif

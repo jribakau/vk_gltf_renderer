@@ -211,6 +211,8 @@ set(TEST_SOURCES
     # Where the rasterizer's sun shadow map goes
     test_shadow_fit.cpp
     test_light_clusters.cpp
+    # The emitters as the boxes the rasterizer lights with, against a sum over their sides
+    test_glow_lights.cpp
     test_gi_probes.cpp
     # Auto white balance: the light in a frame, and the white balance that makes it grey
     test_white_balance.cpp

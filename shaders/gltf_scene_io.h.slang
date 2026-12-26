@@ -112,13 +112,35 @@ struct EmissiveGroup
   int    left;          // an inner node's children; -1 for a leaf
   int    right;
   int    parent;        // -1 for a node of the cut
-  int    pad;
+  int    glow;          // a leaf's first box among GltfScene::glowLights (GlowLight::parts says how many)
 };
 // The cut: at most this many nodes compete with the lights, each at every light sample. A node of the
 // cut is judged by its own place, and a walk below one by bounds that hold several lights: 2560x1440,
 // 64 samples, the noise at a cut of 16 / 32 / 64+: 1TEST (65 emitters) 0.047 / 0.0364 / 0.0347 at 7.5 /
 // 7.7 / 7.8 s; 120 panels 32 / 64 / 120: 0.0142 / 0.0139 / 0.0135 at 4.8 / 4.9 / 5.1 s (2026-10-30)
 static const int EMISSIVE_GROUP_MAX = 64;
+
+// An emitter, or a part of one, as a box: what the rasterizer lights with (glow_lights.h.slang). A mesh
+// whose parts are apart, such as a wall's windows, is a box each.
+struct GlowLight
+{
+  float3 center;
+  float  radius;  // of the sphere about the box
+  float3 axisX;   // its axes, one long and square to one another; the third is their cross product
+  float  power;   // the most it sends any way, in candela, by its strongest colour
+  float3 axisY;
+  uint   renderNodeID;  // what draws it
+  float3 halfSize;
+  uint   parts;  // of its emitter's boxes, how many from here on
+  float3 radiance;
+  float  pad0;
+  // each side's radiance over that: along the axes, and against them. Less than one where the emitter does
+  // not fill the side
+  float3 front;
+  float  pad1;
+  float3 back;
+  float  pad2;
+};
 
 
 /*-------------------------------------------------------------------------------------------------
@@ -592,6 +614,9 @@ struct GltfScene
   uint*      waterRefs;   // into waterItems
   WaterItem* waterItems;
   int        numWaterGrids;
+
+  int        numGlowLights;
+  GlowLight* glowLights;  // the emitters again, as the rasterizer has them
 };
 
 // Defensive emissive selection: blend power-weighted selection (area * luminance) with area-uniform

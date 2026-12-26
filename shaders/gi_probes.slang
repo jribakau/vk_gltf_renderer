@@ -84,10 +84,19 @@ void traceMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
   for(int i = 0; i < 4; i++)
     round[thread.x * 4 + i] = asuint(r[i]);
 
-  if(thread.x < uint(GI_SPOTS))
+  // the picks: the lamps' bright spots, then what glows far off
+  if(thread.x < uint(pushConst.frameInfo.rasterGlow != 0 ? GI_PICKS : GI_SPOTS))
   {
     float3 dir;
-    float3 light = giSpotLight(giLampSpot(probe.position, float3(0.0), seed), probe.position, 0.0, dir);
+    float3 light;
+    if(thread.x < uint(GI_SPOTS))
+      light = giSpotLight(giLampSpot(probe.position, float3(0.0), seed), probe.position, 0.0, dir);
+    else
+    {
+      const GiSample glow = giGlowRest(probe.position, 0.0, seed);
+      light               = glow.light;
+      dir                 = glow.dir;
+    }
     if(!giFinite(light) || !giFinite(dir))
       light = float3(0.0);
     uint* to = round + 4 * GI_RAYS + 8 * thread.x;
@@ -146,12 +155,13 @@ void blendMain(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
     depth += float2(went, went * went) * w;
     depthWeight += w;
   }
-  for(int i = 0; i < GI_SPOTS; i++)
+  const int picks = pushConst.frameInfo.rasterGlow != 0 ? GI_PICKS : GI_SPOTS;
+  for(int i = 0; i < picks; i++)
   {
     // what one sends, over the whole ball a mean is taken over
     uint*        at  = from + 4 * GI_RAYS + 8 * i;
     const float3 d   = float3(asfloat(at[4]), asfloat(at[5]), asfloat(at[6]));
-    float3       l   = float3(asfloat(at[0]), asfloat(at[1]), asfloat(at[2])) / (4.0 * M_PI * float(GI_SPOTS));
+    float3       l   = float3(asfloat(at[0]), asfloat(at[1]), asfloat(at[2])) / (4.0 * M_PI * float(i < GI_SPOTS ? GI_SPOTS : GI_GLOWS));
     const float  top = max(l.x, max(l.y, l.z)) * float(GI_RAYS);
     if(held > 0.0 && most > 0.0 && top > most * GI_BRIGHTEST_RAY)
       l *= most * GI_BRIGHTEST_RAY / top;

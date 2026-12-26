@@ -90,7 +90,8 @@ struct TexelSurface
   float2 pixel;
   float3 P;
   float3 N;
-  bool   floor_;  // the infinite plane, which the prepass does not draw
+  bool   floor_;   // the infinite plane, which the prepass does not draw
+  bool   through;  // it may be lit from behind
 };
 
 // False where the texel has none
@@ -102,6 +103,7 @@ bool texelSurface(int2 texel, out TexelSurface s)
   s.P               = asfloat(g.xyz);
   s.N               = float3(0.0, 1.0, 0.0);
   s.floor_          = g.w == RASTER_GBUFFER_EMPTY;
+  s.through         = !s.floor_ && (g.w & RASTER_GBUFFER_THROUGH) != 0;
   if(s.floor_)
     return pushConst.groundOn != 0 && groundPoint(s.pixel, s.P);
   s.N = unpackOctNormal(g.w);
@@ -235,8 +237,16 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
     }
     sum /= float(pushConst.giRays);
     from /= float(pushConst.giRays);
-    // ... and what they leave out: the emitters, and the lamps' bright spots
-    const GiSample glow = giGlowLight(P, N, off, seed);
+    // ... and what they leave out: the emitters, or what of them the frame's lights do not have, and the
+    // lamps' bright spots
+    GiSample glow;
+    if(pushConst.frameInfo.rasterGlow == 0)
+      glow = giGlowLight(P, N, off, seed);
+    else
+    {
+      glow = giGlowRest(P + N * off, 0.0, seed);
+      glow.light *= saturate(dot(N, glow.dir)) * M_1_PI;
+    }
     GiSample       spot;
     spot.light = giSpotLight(giLampSpot(P, N, seed), P + N * off, 0.0, spot.dir);
     spot.light *= saturate(dot(N, spot.dir)) * M_1_PI;
@@ -274,24 +284,60 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
 
     for(int k = 0; k < count; k++)
     {
-      const int i     = int(row[1 + k]);
-      GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[i];
-      applySkySunLight(light, i, fi);
-      if(i == fi.shadowLightIndex && light.type == LightType::eLightTypeDirectional)
-        continue;  // the shadow map's
-      // out of the light's reach (range, cone, no intensity): nothing to shadow
-      const float3 toLight   = light.type == LightType::eLightTypeDirectional ? -light.direction : normalize(light.position - P);
-      const float3 intensity = singleLightContribution(light, P, toLight).intensity;
-      if(all(intensity == 0.0))
-        continue;
-      if(k < LC_SHADOW_SLOTS)
+      const int i = int(row[1 + k]);
+      float3    toLight;
+      float3    intensity;
+      if(i >= LC_GLOW)
       {
-        setRasterOcclusionShadow(o, k, rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays));
-        continue;
+        const GlowLight glow = pushConst.gltfScene.glowLights[i - LC_GLOW];
+        const float     share = glowShare(glow, P, fi.rasterLightScale);
+        if(!(share > 0.0))
+          continue;
+        const GlowSeen seen = glowSeen(glow, P, N, s.through);
+        if(!(seen.light > 0.0))
+        {
+          if(k < LC_SHADOW_SLOTS)
+            setRasterOcclusionShadow(o, k, 0.0);
+          continue;
+        }
+        toLight   = seen.dir;
+        intensity = glow.radiance * (share * seen.light);
+        if(k < LC_SHADOW_SLOTS)
+        {
+          setRasterOcclusionShadow(o, k, rayTracedGlowShadow(i & 255, glow, hit, N, fp, pushConst.shadowRays));
+          continue;
+        }
+      }
+      else
+      {
+        GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[i];
+        applySkySunLight(light, i, fi);
+        if(i == fi.shadowLightIndex && light.type == LightType::eLightTypeDirectional)
+          continue;  // the shadow map's
+        // out of the light's reach (range, cone, no intensity): nothing to shadow
+        toLight   = light.type == LightType::eLightTypeDirectional ? -light.direction : normalize(light.position - P);
+        intensity = singleLightContribution(light, P, toLight).intensity;
+        if(all(intensity == 0.0))
+          continue;
+        // all of it behind a surface that lets none through: in its own shadow, which takes no ray to know
+        const float behind = light.type == LightType::eLightTypeDirectional ?
+                                 dot(N, toLight) + sin(0.5 * light.angularSizeOrInvRange) :
+                                 dot(N, light.position - P) + light.radius;
+        if(!s.through && behind <= 0.0)
+        {
+          if(k < LC_SHADOW_SLOTS)
+            setRasterOcclusionShadow(o, k, 0.0);
+          continue;
+        }
+        if(k < LC_SHADOW_SLOTS)
+        {
+          setRasterOcclusionShadow(o, k, rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays));
+          continue;
+        }
+        intensity *= evalIesFactor(pushConst.gltfScene, light, P);
       }
       // what it would bring: a surface facing away keeps a little, for one that lets light through
-      const float w = max(intensity.x, max(intensity.y, intensity.z)) * evalIesFactor(pushConst.gltfScene, light, P)
-                      * max(dot(N, toLight), 0.05);
+      const float w = max(intensity.x, max(intensity.y, intensity.z)) * max(dot(N, toLight), 0.05);
       if(!(w > 0.0))
         continue;
       restSum += w;
@@ -312,10 +358,16 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
       float lit = 0.0;
       for(int r = 0; r < REST_RAYS; r++)
       {
-        const int i     = restPick[r];
+        const int    i  = restPick[r];
+        const float2 at = fp + float2(0.0, 13.0 * float(r));
+        if(i >= LC_GLOW)
+        {
+          lit += rayTracedGlowShadow(i & 255, pushConst.gltfScene.glowLights[i - LC_GLOW], hit, N, at, 1);
+          continue;
+        }
         GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[max(i, 0)];
         applySkySunLight(light, i, fi);
-        lit += rayTracedShadow(i, light, hit, N, fp + float2(0.0, 13.0 * float(r)), 1);
+        lit += rayTracedShadow(i, light, hit, N, at, 1);
       }
       setRasterOcclusionShadow(o, RASTER_OCCLUSION_REST, lit / float(REST_RAYS));
     }

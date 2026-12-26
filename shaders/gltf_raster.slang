@@ -276,7 +276,10 @@ float lightShadow(int place, int lightIndex, GltfLight light, HitState hit, floa
     return 1.0;
   if(haveOcclusion)
     return rasterOcclusionShadow(occ, min(place, RASTER_OCCLUSION_REST));
-  return rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, place < LC_SHADOW_SLOTS ? pushConst.rtShadowRays : 1);
+  const int rays = place < LC_SHADOW_SLOTS ? pushConst.rtShadowRays : 1;
+  if(lightIndex >= LC_GLOW)
+    return rayTracedGlowShadow(lightIndex & 255, pushConst.gltfScene.glowLights[lightIndex - LC_GLOW], hit, geoNormal, pixel, rays);
+  return rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, rays);
 }
 
 // What occlusion `ao` leaves of a diffuse lobe of `albedo` once the light it blocks bounces back off
@@ -826,6 +829,31 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   for(int k = 0; k < clusterCount; k++)
   {
     const int i = int(clusterRow[1 + k]);
+    if(i >= LC_GLOW)
+    {
+      // An emitter: the same surface formulas, with a lamp that stands for its box (glow_lights.h.slang)
+      const GlowLight glow = pushConst.gltfScene.glowLights[i - LC_GLOW];
+      if(glow.renderNodeID == uint(pushConst.renderNodeID))
+        continue;
+      const bool     through = pbrMat.diffuseTransmissionFactor > 0.0 || pbrMat.transmission > 0.0;
+      const float    share   = glowShare(glow, hit.pos, pushConst.frameInfo.rasterLightScale);
+      if(!(share > 0.0))
+        continue;
+      const GlowSeen seen = glowSeen(glow, hit.pos, pbrMat.N, through);
+      if(!(seen.light > 0.0))
+        continue;
+      const GltfLight unused = {};
+      const float3    lux    = glow.radiance * (share * seen.light * lightShadow(k, i, unused, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion, occ));
+      if(all(lux == 0.0))
+        continue;
+      const float3 toGlow = seen.dir * max(distance(glow.center, hit.pos), 1e-3);
+#if GLTF_USE_RETROREFLECTION
+      contribution += bsdfEvalPunctualKhronosMRM(pbrMat, V, toGlow, lux, transmissionRay, dttThickness, texturesHdr[HDR_SHEEN_INDEX], seen.sinAlpha);
+#else
+      contribution += bsdfEvaluatePunctualKhronos(pbrMat, V, toGlow, lux, transmissionRay, dttThickness, texturesHdr[HDR_SHEEN_INDEX], seen.sinAlpha);
+#endif
+      continue;
+    }
     GltfLight light =
         (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(pushConst.frameInfo) : pushConst.gltfScene.lights[i];
     applySkySunLight(light, i, pushConst.frameInfo);  // no-op unless this is the marked sun
@@ -931,7 +959,8 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 // tested here once, so the main pass draws them with EQUAL and no depth write: the GPU's early depth
 // test rejects every hidden fragment (a hair's ribbons are dozens deep) before it shades. And the
 // G-buffer the occlusion pass traces from: the world position and the geometric normal turned
-// toward the eye; and where the surface was a frame before, in pixels from here, and how deep.
+// toward the eye, with whether the surface may let light through (what evaluateMaterial() makes diffuse
+// transmission of); and where the surface was a frame before, in pixels from here, and how deep.
 struct PrepassOutput
 {
   uint4  surface : SV_TARGET0;
@@ -970,7 +999,8 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
   if(dot(n, eye - input.worldPos) < 0.0)
     n = -n;
   PrepassOutput output;
-  output.surface = uint4(asuint(input.worldPos), packOctNormal(n));
+  const bool through = material.diffuseTransmissionFactor > 0.0 || material.scatterStrengthFactor > 0.0 || material.hairFactor > 0.0;
+  output.surface     = uint4(asuint(input.worldPos), packOctNormal(n) | (through ? RASTER_GBUFFER_THROUGH : 0u));
 #ifdef HAS_DLSS_MOTION
   const float4 is_ = input.currClipUnjit;
   const float4 was = input.prevClipUnjit;
@@ -1194,7 +1224,22 @@ GroundOutput fragmentGroundMain(GroundVertexOutput input)
   const int clusterCount = int(clusterRow[0]);
   for(int k = 0; k < clusterCount; k++)
   {
-    const int i     = int(clusterRow[1 + k]);
+    const int i = int(clusterRow[1 + k]);
+    if(i >= LC_GLOW)
+    {
+      const GlowLight glow = pushConst.gltfScene.glowLights[i - LC_GLOW];
+      const float     share = glowShare(glow, P, fi.rasterLightScale);
+      if(!(share > 0.0))
+        continue;
+      const GlowSeen seen = glowSeen(glow, P, up, false);
+      if(!(seen.light > 0.0))
+        continue;
+      const GltfLight unused = {};
+      const float3    lux    = glow.radiance * (share * seen.light * lightShadow(k, i, unused, groundHit, up, input.position.xy, float2(0.0), haveOcclusion, occ));
+      contribution += bsdfEvaluatePunctualKhronos(mat, V, seen.dir * max(distance(glow.center, P), 1e-3), lux, float3(0.0), 0.0,
+                                                  texturesHdr[HDR_SHEEN_INDEX], seen.sinAlpha);
+      continue;
+    }
     GltfLight light = (i >= pushConst.gltfScene.numLights) ? makeSkySunLight(fi) : pushConst.gltfScene.lights[i];
     applySkySunLight(light, i, fi);
     LightContrib contrib = singleLightContribution(light, P, up);

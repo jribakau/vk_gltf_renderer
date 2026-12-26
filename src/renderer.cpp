@@ -1401,6 +1401,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     m_prevMVP              = finfo.viewProjMatrix;
     finfo.rasterFrame      = int(m_resources.drawnFrameCount);
     finfo.rasterLightScale = m_resources.rasterLightScale();
+    finfo.rasterGlow       = m_rasterizer.lightsWithEmitters() ? 1 : 0;
 
     vkCmdUpdateBuffer(cmd, m_resources.bFrameInfo.buffer, 0, sizeof(shaderio::SceneFrameInfo), &finfo);
     // Update the sky

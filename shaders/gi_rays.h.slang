@@ -4,11 +4,15 @@
 // The rays the rasterizer's bounced light is gathered with, and what a surface one meets sends back: its
 // glow, and of the lamps' light and the probes'. What is small and bright, so that few rays would meet it
 // and those few be specks, is left out of what they bring and picked instead, a point of it at a time: the
-// emitters (giGlowLight), and the bright spots lamps throw on what is close to them (giLampSpot). Shared by the probes (gi_probes.slang) and the occlusion
-// pass (raster_occlusion.slang), which sends a few from each texel. Reads the including shader's g_tlas,
-// textures and pushConst (frameInfo, gltfScene, probes, eye).
+// emitters (giGlowLight), and the bright spots lamps throw on what is close to them (giLampSpot). While the
+// emitters are among the frame's lights (SceneFrameInfo::rasterGlow) a ray that meets one brings nothing of it:
+// what it meets is lit by them (giGlowBoxes), and of what they send straight to where the light is gathered only
+// what is beyond their reach as such lights is picked (giGlowRest). Shared by the probes
+// (gi_probes.slang) and the occlusion pass (raster_occlusion.slang), which sends a few from each texel. Reads the
+// including shader's g_tlas, textures and pushConst (frameInfo, gltfScene, probes, eye).
 
 #include "gi_probes.h.slang"
+#include "glow_lights.h.slang"
 
 // Whether a number is one, by its bits: a shader compiler may take isnan and isinf for never true, and what
 // is averaged over frames never gets rid of such a one
@@ -66,12 +70,17 @@ struct GiSample
   float3 dir;
 };
 
-// What the emitters farther than GI_GLOW_NEAR send a surface at `p` of normal `n`, from a point on one of
-// them: picked by the light tree (light_tree.h.slang), as the path tracer picks its light samples. A
-// small strip fills so little of the sky over a surface that rays sent all about seldom meet it.
-GiSample giGlowLight(float3 p, float3 n, float offset, inout uint seed)
+// An emitter for a surface at `p` of normal `n`, picked by the light tree (light_tree.h.slang) as the path
+// tracer picks its light samples: a leaf of it, or -1, and the chance it had
+struct GiEmitter
 {
-  GiSample   s     = {float3(0.0), n};
+  int   leaf;
+  float chance;
+};
+
+GiEmitter giPickEmitter(float3 p, float3 n, inout uint seed)
+{
+  GiEmitter  none  = {-1, 0.0};
   GltfScene* scene = pushConst.gltfScene;
   float      sum   = 0.0;
   float      mine  = 0.0;
@@ -94,11 +103,24 @@ GiSample giGlowLight(float3 p, float3 n, float offset, inout uint seed)
       u = (u - share) / max(1.0 - share, 1.0e-6);
   }
   if(node < 0)
-    return s;
+    return none;
   const EmissiveTreeWalk walk = emissiveTreeDescend(scene.emissiveGroups, node, p, n, true, min(u, 0.99999994));
   if(walk.leaf < 0)
+    return none;
+  const GiEmitter picked = {walk.leaf, (mine / sum) * walk.prob};
+  return picked;
+}
+
+// What the emitters farther than GI_GLOW_NEAR send a surface at `p` of normal `n`, from a point on one of
+// them. A small strip fills so little of the sky over a surface that rays sent all about seldom meet it.
+GiSample giGlowLight(float3 p, float3 n, float offset, inout uint seed)
+{
+  GiSample        s      = {float3(0.0), n};
+  GltfScene*      scene  = pushConst.gltfScene;
+  const GiEmitter picked = giPickEmitter(p, n, seed);
+  if(picked.leaf < 0)
     return s;
-  const EmissiveGroup leaf   = scene.emissiveGroups[walk.leaf];
+  const EmissiveGroup leaf   = scene.emissiveGroups[picked.leaf];
   const float         scaled = rand(seed) * float(leaf.count);
   const uint          bin    = min(uint(scaled), leaf.count - 1);
   EmissiveTriangle    t      = scene.emissiveTriangles[leaf.first + bin];
@@ -128,10 +150,81 @@ GiSample giGlowLight(float3 p, float3 n, float offset, inout uint seed)
   if(!(facing > 0.0) || !(received > 0.0))
     return s;
   // the area it was picked from times the cosine it is seen at, over the chance of the pick
-  const float share = (mine / sum) * walk.prob * (t.weight / leaf.weight);
+  const float share = picked.chance * (t.weight / leaf.weight);
   s.dir             = dir;
   s.light = t.radiance * (0.5 * facing * received / (d2 * share)) * M_1_PI
             * rayVisibility(p + n * offset, dir, d * 0.999 - offset, uint(SHADOW_RAY_INSTANCES));
+  return s;
+}
+
+// The same light by the boxes the frame's own surfaces have it by (glow_lights.h.slang), near or far, over pi: for
+// what a ray meets
+float3 giGlowBoxes(float3 p, float3 n, float offset, inout uint seed)
+{
+  GltfScene*      scene  = pushConst.gltfScene;
+  const GiEmitter picked = giPickEmitter(p, n, seed);
+  if(picked.leaf < 0 || scene.emissiveGroups[picked.leaf].glow < 0)
+    return float3(0.0);
+  const int       first = scene.emissiveGroups[picked.leaf].glow;
+  const uint      parts = scene.glowLights[first].parts;
+  const GlowLight glow  = scene.glowLights[first + int(min(uint(rand(seed) * float(parts)), parts - 1))];
+  const GlowSeen  seen  = glowSeen(glow, p, n, false);
+  if(!(seen.light > 0.0))
+    return float3(0.0);
+  const float u  = rand(seed);
+  const float v  = rand(seed);
+  const float w  = rand(seed);
+  float3      to = glowPoint(glow, p, float3(u, v, w)) - p;
+  const float d  = length(to);
+  to             = dot(to, n) > 0.0 ? to / d : seen.dir;
+  return glow.radiance * (seen.light * dot(n, seen.dir) * float(parts) / picked.chance) * M_1_PI
+         * rayVisibility(p + n * offset, to, max(d * 0.998 - offset, 0.0), uint(SHADOW_RAY_INSTANCES));
+}
+
+// ... and what of it the frame's surfaces do not have from the boxes themselves, those being too far (glowShare): lux
+// facing `dir` at `p`, a place in the air, of one box picked by about what each brings. `offset`: how far from `p`
+// its ray starts.
+GiSample giGlowRest(float3 p, float offset, inout uint seed)
+{
+  GiSample        s     = {float3(0.0), float3(0.0, 1.0, 0.0)};
+  GltfScene*      scene = pushConst.gltfScene;
+  const float     scale = pushConst.frameInfo.rasterLightScale;
+  float           sum   = 0.0;
+  float           mine  = 0.0;
+  int             box   = -1;
+  float           u     = rand(seed);
+  for(int i = 0; i < scene.numGlowLights; i++)
+  {
+    const GlowLight g  = scene.glowLights[i];
+    const float3    to = g.center - p;
+    const float     w  = (1.0 - glowShare(g, p, scale)) * g.power / max(dot(to, to), 1.0e-6);
+    if(!(w > 0.0))
+      continue;
+    sum += w;
+    const float share = w / sum;
+    if(u < share)
+    {
+      u /= share;
+      box  = i;
+      mine = w;
+    }
+    else
+      u = (u - share) / max(1.0 - share, 1.0e-6);
+  }
+  if(box < 0)
+    return s;
+  const GlowLight g    = scene.glowLights[box];
+  const GlowSeen  seen = glowSeen(g, p, float3(0.0), true);
+  if(!(seen.light > 0.0))
+    return s;
+  const float  a  = rand(seed);
+  const float  b  = rand(seed);
+  const float  c  = rand(seed);
+  const float3 to = glowPoint(g, p, float3(a, b, c)) - p;
+  const float  d  = length(to);
+  s.dir           = seen.dir;
+  s.light         = g.radiance * (seen.light * (1.0 - glowShare(g, p, scale)) * sum / mine)
+            * rayVisibility(p + to / d * offset, to / d, max(d * 0.998 - offset, 0.0), uint(SHADOW_RAY_INSTANCES));
   return s;
 }
 
@@ -192,7 +285,9 @@ float3 giDirectLight(GltfRenderNode* node, float3 p, float3 n, float offset, ino
 float3 giBounce(GltfRenderNode* node, float3 albedo, float3 p, float3 n, float3 v, float offset, inout uint seed)
 {
   SceneFrameInfo* fi    = pushConst.frameInfo;
-  const float3    light = giDirectLight(node, p, n, offset, seed);
+  float3          light = giDirectLight(node, p, n, offset, seed);
+  if(fi.rasterGlow != 0)
+    light += giGlowBoxes(p, n, offset, seed);
   GiAround        about;
   about.light   = giNone();
   about.outside = 1.0;
@@ -292,7 +387,8 @@ GiHit giMeet(float3 origin, float3 dir, float maxT, uint mask, float spread, ino
 }
 
 // What a ray from `origin` along `dir` brings back, and how far it went (a ray's four floats, above).
-// `nearGlow`: an emitter farther than GI_GLOW_NEAR brings nothing, as giGlowLight has it.
+// `nearGlow`: an emitter farther than GI_GLOW_NEAR brings nothing, as giGlowLight has it. None brings anything
+// where the emitters are among the frame's lights (SceneFrameInfo::rasterGlow).
 float4 giTrace(float3 origin, float3 dir, float spread, bool nearGlow, inout uint seed)
 {
   SceneFrameInfo* fi = pushConst.frameInfo;
@@ -306,7 +402,8 @@ float4 giTrace(float3 origin, float3 dir, float spread, bool nearGlow, inout uin
   }
   if(h.t < 0.0)
     return float4(float3(0.0), h.t);
-  const bool sampled = nearGlow && h.t > GI_GLOW_NEAR && h.instance >= 0 && giGlowSampled(uint(h.instance), h.triangle);
+  const bool apart   = fi.rasterGlow != 0 || (nearGlow && h.t > GI_GLOW_NEAR);
+  const bool sampled = apart && h.instance >= 0 && giGlowSampled(uint(h.instance), h.triangle);
   return float4((sampled ? float3(0.0) : h.emissive) + giBounce(h.node, h.albedo, h.pos, h.nrm, -dir, h.offset, seed), h.t);
 }
 

@@ -1090,10 +1090,11 @@ private:
   bool                                                 m_tablesMoved = false;  // the material tables were made again
   std::vector<shaderio::GltfShadeMaterial>             m_shadeMaterials;       // the material table's rows
 
-  BufferHandle                         m_lightTable, m_emissiveTable, m_emissiveGroupTable, m_emissiveLeafTable, m_iesTable;
+  BufferHandle                         m_lightTable, m_emissiveTable, m_emissiveGroupTable, m_emissiveLeafTable, m_glowTable, m_iesTable;
   uint32_t                             m_emissiveGroupCount = 0;  // the light tree's cut
   uint32_t                             m_emissiveNodeCount  = 0;  // its nodes, the cut included
   uint32_t                             m_emissiveLeafCount  = 0;  // render nodes the leaf lookup covers
+  uint32_t                             m_glowCount          = 0;  // boxes in m_glowTable
   uint32_t                             m_loggedLightCount   = 0;  // the light count the last [Lights] line said
   uint32_t                             m_lightCount          = 0;
   uint32_t                             m_iesProfileCount     = 0;

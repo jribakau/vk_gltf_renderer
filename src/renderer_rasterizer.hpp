@@ -55,6 +55,8 @@ public:
 
   // How many frames a still view goes on changing for: while its bounced light settles, and its traced rays
   // add up
+  // SceneFrameInfo::rasterGlow
+  bool lightsWithEmitters() const { return m_glow; }
   int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources) + m_occHistoryFrames; }
   void notifyDlssContentReset(Resources& resources) override;
 
@@ -192,6 +194,7 @@ private:
   // and then accumulateMain (raster_occlusion.slang) reads the occlusion and depth of the frame before where it
   // asks for the light's colour, and the picture goes green (driver 621.47, not with a still history).
   int                        m_bounceRays   = 0;
+  bool                       m_glow         = true;  // rasterGlow: emitters are lights of their own (glow_lights.h.slang)
   int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};
   int                        m_recordedRtShadowRays = -1;

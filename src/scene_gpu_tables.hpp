@@ -64,6 +64,7 @@ struct EmissiveTable
   std::vector<shaderio::EmissiveTriangle> triangles;
   std::vector<shaderio::EmissiveGroup>    groups;             // the light tree, its cut first; empty: one table over every triangle
   uint32_t                                cutCount    = 0;    // GltfScene::numEmissiveGroups
+  std::vector<shaderio::GlowLight>        glows;              // GltfScene::glowLights
   std::vector<int32_t>                    leafOfNode;         // GltfScene::emissiveLeafOfNode: [render node] -> leaf, -1 for none
   float                                   totalWeight = 0.f;  // GltfScene::emissiveTotalWeight
   float                                   meanLum     = 0.f;  // GltfScene::emissiveMeanLum
@@ -79,6 +80,11 @@ struct EmissiveTable
 // (shaders/light_tree.h.slang) whose cut holds at most `maxCut` nodes; with 0, one table over all of
 // them.
 EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut = 0);
+
+// The boxes an emitter's light is taken to come from (shaderio::GlowLight), on the axes of its world matrix: one
+// round all of it, or one round each of its parts where those are well apart. What `buildEmissiveTable` fills
+// EmissiveTable::glows with.
+std::vector<shaderio::GlowLight> glowBoxes(const Emitter& emitter);
 
 // Rec. 709 luminance; must match the shader's luminance() (nvshaders/functions.h.slang) so the pdf's
 // area term cancels

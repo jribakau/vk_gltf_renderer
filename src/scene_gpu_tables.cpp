@@ -303,6 +303,7 @@ std::vector<shaderio::EmissiveGroup> buildLightTree(std::span<const TreeLeaf> le
       g.axis      = node.cone.axis;
       g.cosSpread = node.cone.cosSpread;
       g.weight    = float(node.weight);
+      g.glow      = -1;
       g.left   = outIndex[node.left];
       g.right  = outIndex[node.right];
     }
@@ -318,6 +319,137 @@ std::vector<shaderio::EmissiveGroup> buildLightTree(std::span<const TreeLeaf> le
 }
 
 }  // namespace
+
+std::vector<shaderio::GlowLight> glowBoxes(const Emitter& e)
+{
+  // its axes: the world matrix's, squared up
+  const auto unit = [](const glm::vec3& v, const glm::vec3& other) { return glm::dot(v, v) > 1e-20f ? glm::normalize(v) : other; };
+  const glm::vec3 x = unit(glm::vec3(e.world[0]), {1.f, 0.f, 0.f});
+  const glm::vec3 square = std::abs(x.y) < 0.9f ? glm::vec3(0.f, 1.f, 0.f) : glm::vec3(0.f, 0.f, 1.f);
+  const glm::vec3 y      = unit(glm::vec3(e.world[1]) - x * glm::dot(x, glm::vec3(e.world[1])), glm::normalize(square - x * glm::dot(x, square)));
+  const glm::vec3 z      = glm::cross(x, y);
+
+  // its triangles there: their bounds, and what each sends along every axis and against it
+  struct Piece
+  {
+    glm::vec3 lo, hi, front{0.f}, back{0.f};
+  };
+  const float mirror = glm::determinant(glm::mat3(e.world)) < 0.f ? -1.f : 1.f;  // (as buildEmissiveTable's)
+  const float lum    = emissiveLuminance(e.radiance);
+  const bool  own    = !e.triangleLuminance.empty();
+  std::vector<Piece> pieces;
+  for(size_t t = 0; t + 2 < e.indices.size() && lum > 0.f; t += 3)
+  {
+    const float part = own ? (t / 3 < e.triangleLuminance.size() ? e.triangleLuminance[t / 3] / lum : 0.f) : 1.f;
+    glm::vec3   p[3];
+    bool        whole = part > 0.f;
+    for(int c = 0; whole && c < 3; c++)
+    {
+      whole = e.indices[t + c] < e.positions.size();
+      if(!whole)
+        break;
+      const glm::vec3 w = glm::vec3(e.world * glm::vec4(e.positions[e.indices[t + c]], 1.f));
+      p[c]              = {glm::dot(w, x), glm::dot(w, y), glm::dot(w, z)};
+    }
+    if(!whole)
+      continue;
+    const glm::vec3 faces = glm::cross(p[1] - p[0], p[2] - p[0]) * (0.5f * mirror * part);
+    Piece           piece{.lo = glm::min(p[0], glm::min(p[1], p[2])), .hi = glm::max(p[0], glm::max(p[1], p[2]))};
+    piece.front = glm::max(faces, glm::vec3(0.f));
+    piece.back  = glm::max(-faces, glm::vec3(0.f));
+    if(e.doubleSided)
+      piece.front = piece.back = piece.front + piece.back;
+    if(glm::dot(faces, faces) > 0.f)
+      pieces.push_back(piece);
+  }
+
+  // One box round pieces [begin, end), or where a cut across one of the axes leaves two that are smaller together, those
+  // two and so on. (Cutting one box, or a panel, gains nothing; a disc, a twentieth.)
+  const auto surface = [](const glm::vec3& lo, const glm::vec3& hi) {
+    const glm::vec3 d = hi - lo;
+    return d.x * d.y + d.y * d.z + d.z * d.x;
+  };
+  constexpr float  kSmaller = 0.9f;
+  constexpr size_t kMost    = 256;  // boxes of one emitter
+  std::vector<shaderio::GlowLight>       out;
+  std::vector<std::pair<size_t, size_t>> todo;
+  if(!pieces.empty())
+    todo.emplace_back(0, pieces.size());
+  while(!todo.empty())
+  {
+    const auto [begin, end] = todo.back();
+    todo.pop_back();
+    const auto of = [&](size_t from, size_t to) {
+      Piece all = pieces[from];
+      for(size_t i = from + 1; i < to; i++)
+      {
+        all.lo = glm::min(all.lo, pieces[i].lo);
+        all.hi = glm::max(all.hi, pieces[i].hi);
+        all.front += pieces[i].front;
+        all.back += pieces[i].back;
+      }
+      return all;
+    };
+    const Piece all  = of(begin, end);
+    float       best = kSmaller * surface(all.lo, all.hi);
+    int         axis = -1;
+    size_t      cut  = 0;
+    const auto  sortAlong = [&](int a) {
+      std::sort(pieces.begin() + begin, pieces.begin() + end, [a](const Piece& l, const Piece& r) { return l.lo[a] + l.hi[a] < r.lo[a] + r.hi[a]; });
+    };
+    if(out.size() + todo.size() + 1 < kMost)
+      for(int a = 0; a < 3; a++)
+      {
+        sortAlong(a);
+        std::vector<float> after(end - begin, 0.f);  // the surface of what is from each piece on
+        glm::vec3          lo = pieces[end - 1].lo, hi = pieces[end - 1].hi;
+        for(size_t i = end - 1; i > begin; i--)
+        {
+          lo               = glm::min(lo, pieces[i].lo);
+          hi               = glm::max(hi, pieces[i].hi);
+          after[i - begin] = surface(lo, hi);
+        }
+        lo = pieces[begin].lo;
+        hi = pieces[begin].hi;
+        for(size_t i = begin + 1; i < end; i++)
+        {
+          if(const float both = surface(lo, hi) + after[i - begin]; both < best)
+          {
+            best = both;
+            axis = a;
+            cut  = i;
+          }
+          lo = glm::min(lo, pieces[i].lo);
+          hi = glm::max(hi, pieces[i].hi);
+        }
+      }
+    if(axis >= 0)
+    {
+      sortAlong(axis);
+      todo.emplace_back(begin, cut);
+      todo.emplace_back(cut, end);
+      continue;
+    }
+    const glm::vec3 half = (all.hi - all.lo) * 0.5f, middle = (all.lo + all.hi) * 0.5f;
+    const glm::vec3 side = glm::vec3(half.y * half.z, half.z * half.x, half.x * half.y) * 4.f;
+    const auto      over = [&](const glm::vec3& sent) {
+      return glm::vec3(side.x > 0.f ? sent.x / side.x : 0.f, side.y > 0.f ? sent.y / side.y : 0.f, side.z > 0.f ? sent.z / side.z : 0.f);
+    };
+    out.push_back({.center       = x * middle.x + y * middle.y + z * middle.z,
+                   .radius       = glm::length(half),
+                   .axisX        = x,
+                   .power        = glm::length(glm::max(all.front, all.back)) * std::max({e.radiance.x, e.radiance.y, e.radiance.z}),
+                   .axisY        = y,
+                   .renderNodeID = e.renderNodeID,
+                   .halfSize     = half,
+                   .radiance     = e.radiance,
+                   .front        = over(all.front),
+                   .back         = over(all.back)});
+  }
+  for(size_t i = 0; i < out.size(); i++)
+    out[i].parts = uint32_t(out.size() - i);
+  return out;
+}
 
 EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut)
 {
@@ -340,6 +472,7 @@ EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut)
     glm::vec3  lo{std::numeric_limits<float>::max()}, hi{-std::numeric_limits<float>::max()};
     glm::dvec3 normalSum{0.0};  // its triangles' normals weighted by area
     double     area = 0.0, areaLum = 0.0;
+    const Emitter* emitter = nullptr;
   };
   std::vector<Span> spans;
   for(const Emitter& e : emitters)
@@ -348,7 +481,7 @@ EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut)
     const bool  own = !e.triangleLuminance.empty();
     if((!own && lum <= 0.0f) || e.positions.empty() || e.indices.size() < 3)
       continue;
-    Span           span{.first = tris.size(), .renderNodeID = e.renderNodeID, .doubleSided = e.doubleSided};
+    Span           span{.first = tris.size(), .renderNodeID = e.renderNodeID, .doubleSided = e.doubleSided, .emitter = &e};
     const uint32_t numTri = static_cast<uint32_t>(e.indices.size() / 3);
     for(uint32_t t = 0; t < numTri; ++t)
     {
@@ -459,7 +592,10 @@ EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut)
                                    .renderNodeID = spans[g].renderNodeID,
                                    .left         = -1,
                                    .right        = -1,
-                                   .parent       = -1};
+                                   .parent       = -1,
+                                   .glow         = static_cast<int>(out.glows.size())};
+      const std::vector<shaderio::GlowLight> boxes = glowBoxes(*spans[g].emitter);
+      out.glows.insert(out.glows.end(), boxes.begin(), boxes.end());
       leaves.push_back({leaf, spans[g].lo, spans[g].hi});
     }
     out.groups = buildLightTree(leaves, size_t(maxCut), out.cutCount);

@@ -165,7 +165,7 @@ void main(uint3 id : SV_DispatchThreadID)
   float v = frame.envBlur + frame.sunDisk[0].horizonMu + pushConst.cameraMedium[0].anisotropy;
   v += scene.materials[i].pbrRoughnessFactor + float(scene.textureInfos[i].index) + float(scene.renderNodes[i].materialID);
   v += scene.renderPrimitives[i].vertexBuffer.positions[i].x + scene.lights[i].intensity + scene.emissiveTriangles[i].weight;
-  v += scene.emissiveGroups[i].weight + float(pushConst.hitSignal[i]) + frame.skyOmi.gradient.sunCurve + frame.skyOmi.plain.color.x;
+  v += scene.glowLights[i].power + scene.emissiveGroups[i].weight + float(pushConst.hitSignal[i]) + frame.skyOmi.gradient.sunCurve + frame.skyOmi.plain.color.x;
   v += scene.waterGrids[i].damp + scene.waterItems[i].height + float(scene.waterCells[i].x + scene.waterRefs[i]);
   output[i] = v;
 }
@@ -263,7 +263,7 @@ HostStruct sceneFrameInfo()
     F(worldGroundLayer), F(worldGroundTile), F(worldGroundLayerMore), F(worldGroundTileMore), F(worldGround), F(worldWater), F(worldWaterAtEye), F(_worldWaterPad),
     F(waterTime), F(waterHeading), F(waterStep), F(_waterPad), F(cloudFrame),
     F(cloudTurn), F(cloudShadowFrame), F(cloudShadowSpan), F(_cloudShadowPad), F(worldBodyShine), F(worldBodyToward), F(worldBodyFill),
-    F(worldAirToward), F(worldAirLight), F(worldAirCount), F(cutoutCell), F(rasterMipBias), F(rasterFrame), F(rasterLightScale), F(_rasterPad)
+    F(worldAirToward), F(worldAirLight), F(worldAirCount), F(cutoutCell), F(rasterMipBias), F(rasterFrame), F(rasterLightScale), F(rasterGlow)
   }};
 }
 
@@ -324,7 +324,8 @@ HostStruct gltfScene()
     F(materials), F(textureInfos), F(renderNodes), F(renderPrimitives), F(lights), F(numLights),
     F(emissiveTriangles), F(numEmissiveTriangles), F(emissiveTotalWeight), F(emissiveMeanLum), F(numEmissiveGroups),
     F(emissiveGroups), F(emissiveLeafOfNode), F(numEmissiveLeafOfNode), F(iesProfiles), F(iesProfileSampleCount),
-    F(waterGrids), F(waterCells), F(waterRefs), F(waterItems), F(numWaterGrids)
+    F(waterGrids), F(waterCells), F(waterRefs), F(waterItems), F(numWaterGrids),
+    F(numGlowLights), F(glowLights)
   }};
 }
 
@@ -419,7 +420,16 @@ HostStruct emissiveGroup()
   using Self = EmissiveGroup;
   return {"EmissiveGroup", sizeof(Self), {
     F(center), F(radius), F(axis), F(cosSpread), F(weight), F(first), F(count), F(renderNodeID), F(left), F(right),
-    F(parent), F(pad)
+    F(parent), F(glow)
+  }};
+}
+
+HostStruct glowLight()
+{
+  using Self = GlowLight;
+  return {"GlowLight", sizeof(Self), {
+    F(center), F(radius), F(axisX), F(power), F(axisY), F(renderNodeID), F(halfSize), F(parts), F(radiance), F(pad0),
+    F(front), F(pad1), F(back), F(pad2)
   }};
 }
 
@@ -584,6 +594,7 @@ TEST(StructLayout, GltfScene)
   expectAgree(gltfLight());
   expectAgree(emissiveTriangle());
   expectAgree(emissiveGroup());
+  expectAgree(glowLight());
   expectAgree(waterGrid());
   expectAgree(waterItem());
 }

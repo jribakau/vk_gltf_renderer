@@ -659,7 +659,9 @@ struct SceneFrameInfo
   // ... and what its bounced light is stored times, for half floats to have the range for it: the shown
   // exposure, some stops up. (Appended.)
   float  rasterLightScale = 1.0F;
-  float  _rasterPad       = 0.0F;
+  // ... and whether the emitters are among its lights (GltfScene::glowLights): what the probes hold leaves
+  // out then what reaches a surface from an emitter straight
+  int    rasterGlow = 0;
 };
 
 enum PathtracerFlags
@@ -822,7 +824,7 @@ struct GiProbesPushConstant
   SceneFrameInfo* frameInfo;
   GltfScene*      gltfScene;
   uint*           probes;   // the table: GI_HEADER words, then GI_PROBES rows of GI_STRIDE (gi_probes.h.slang)
-  uint*           rays;     // this round's rays and picked spots: GI_ROUND floats a probe updated
+  uint*           rays;     // this round's rays and picks: GI_ROUND floats a probe updated
   uint*           updates;  // the probes this frame updates, by their place in the table
   float3          eye;      // the cascades stand around it
   int             round;    // counts the frames, for the rays' turn

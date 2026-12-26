@@ -48,8 +48,11 @@ static const int GI_DEPTH_SIDE = 8;
 static const int GI_RAYS = 64;
 // ...and the points of lamps' bright spots picked beside them (gi_rays.h.slang)
 static const int GI_SPOTS = 8;
-// The floats of a round: four a ray, and eight a spot
-static const int GI_ROUND = 4 * GI_RAYS + 8 * GI_SPOTS;
+// ...and of what glows too far off to be one of the frame's lights
+static const int GI_GLOWS = 4;
+static const int GI_PICKS = GI_SPOTS + GI_GLOWS;
+// The floats of a round: four a ray, and eight a pick
+static const int GI_ROUND = 4 * GI_RAYS + 8 * GI_PICKS;
 // The rounds a probe averages over: the newest weighs one in this many
 static const float GI_MAX_COUNT = 32.0F;
 // ...and one whose light is on its way somewhere (giChanging) keeps no more than this many

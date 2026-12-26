@@ -9,6 +9,7 @@
 #include "gltf_scene_io.h.slang"
 #include "shaderio.h"
 #include "light_clusters.h.slang"
+#include "glow_lights.h.slang"
 
 // clang-format off
 [[vk::push_constant]] ConstantBuffer<LightClusterPushConstant> pushConst;
@@ -61,11 +62,22 @@ void main(uint3 tid: SV_DispatchThreadID)
   float     strengths[LC_MAX_LIGHTS] = {};
   int       count                    = 0;
   int       mapped                   = -1;
+  // After them the emitters, by names of their own (LC_GLOW).
   const int numLights                = scene.numLights + (fi.rendererSunLight != 0 ? 1 : 0);
-  for(int l = 0; l < numLights; l++)
+  const int numGlows                 = fi.rasterGlow != 0 ? scene.numGlowLights : 0;
+  for(int l = 0; l < numLights + numGlows; l++)
   {
     float strength = LC_EVERYWHERE;
-    if(l < scene.numLights)
+    if(l >= numLights)
+    {
+      const GlowLight glow = scene.glowLights[l - numLights];
+      const float3    to   = glow.center - eye;
+      strength = glowReach(box, float3(dot(to, right), dot(to, up), dot(to, back)),
+                           float3(dot(glow.axisX, right), dot(glow.axisX, up), dot(glow.axisX, back)),
+                           float3(dot(glow.axisY, right), dot(glow.axisY, up), dot(glow.axisY, back)), glow,
+                           glowInvRange(glow, fi.rasterLightScale));
+    }
+    else if(l < scene.numLights)
     {
       const GltfLight light = scene.lights[l];
       if(light.type != LightType::eLightTypeDirectional)
@@ -98,7 +110,7 @@ void main(uint3 tid: SV_DispatchThreadID)
       lights[at]    = lights[at - 1];
     }
     strengths[at] = strength;
-    lights[at]    = uint(l);
+    lights[at]    = uint(l < numLights ? l : l - numLights + LC_GLOW);
   }
   if(mapped >= 0)
     lights[count++] = uint(mapped);

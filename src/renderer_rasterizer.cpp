@@ -149,6 +149,10 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help            = "Rasterizer: the most frames the traced shadows, occlusion and bounced light are averaged over",
                  .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
                 &m_occHistoryFrames, Persist::eNo, 1, 255);
+  settings->add({.name = "rasterGlow",
+                 .help = "Rasterizer: signs, screens and whatever else emits light the scene as lamps do, with shadows (off: "
+                         "through the probes alone)"},
+                &m_glow, Persist::eNo);
   m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",

@@ -15,6 +15,8 @@
 // without a range reaches them all. So a lamp in a large level needs a range. Only a cluster reached by
 // more than LC_MAX_LIGHTS drops some, its weakest.
 //
+// What glows is listed among the lamps, as boxes (glow_lights.h.slang), whose reach goes with the exposure.
+//
 // Slang and C++ (tests/test_light_clusters.cpp), so the tests run the shader's arithmetic.
 
 NAMESPACE_SHADERIO_BEGIN()

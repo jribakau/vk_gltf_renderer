@@ -321,14 +321,15 @@ void Residency::clear()
   retireBuffer(m_emissiveTable);
   retireBuffer(m_emissiveGroupTable);
   retireBuffer(m_emissiveLeafTable);
+  retireBuffer(m_glowTable);
   retireBuffer(m_iesTable);
-  m_lightTable = m_emissiveTable = m_emissiveGroupTable = m_emissiveLeafTable = m_iesTable = {};
+  m_lightTable = m_emissiveTable = m_emissiveGroupTable = m_emissiveLeafTable = m_glowTable = m_iesTable = {};
   for(BufferHandle* b : {&m_waterGrids, &m_waterCells, &m_waterRefs, &m_waterItems})
     retireBuffer(std::exchange(*b, {}));
   m_waterGridCount = 0;
   m_waterSlots.clear();
   m_waterDirty = false;
-  m_lightCount = m_emissiveCount = m_emissiveGroupCount = m_emissiveNodeCount = m_emissiveLeafCount = m_iesProfileCount = 0;
+  m_lightCount = m_emissiveCount = m_emissiveGroupCount = m_emissiveNodeCount = m_emissiveLeafCount = m_glowCount = m_iesProfileCount = 0;
   m_emissiveTotalWeight = m_emissiveMeanLum = 0.f;
   m_emissiveStale                           = false;
   m_emittersChanged                         = false;
@@ -4908,6 +4909,8 @@ void Residency::writeSceneDesc()
   desc.waterRefs             = (uint32_t*)m_gpu.bufferAddress(m_waterRefs);
   desc.waterItems            = (shaderio::WaterItem*)m_gpu.bufferAddress(m_waterItems);
   desc.numWaterGrids         = int(m_waterGridCount);
+  desc.glowLights            = (shaderio::GlowLight*)m_gpu.bufferAddress(m_glowTable);
+  desc.numGlowLights         = int(m_glowCount);
   m_gpu.upload(m_sceneDesc, 0, bytesOf(desc));
 }
 
@@ -5186,21 +5189,26 @@ void Residency::syncEmissive(const RetainedScene& scene)
   m_descDirty |= fitBuffer(m_gpu, m_emissiveGroupTable, groupBytes, "emissive groups", [this](BufferHandle b) { retireBuffer(b); });
   if(groupBytes)
     m_gpu.upload(m_emissiveGroupTable, 0, std::as_bytes(std::span(table.groups)));
+  const uint64_t glowBytes = std::span(table.glows).size_bytes();
+  m_descDirty |= fitBuffer(m_gpu, m_glowTable, glowBytes, "glow lights", [this](BufferHandle b) { retireBuffer(b); });
+  if(glowBytes)
+    m_gpu.upload(m_glowTable, 0, std::as_bytes(std::span(table.glows)));
   const uint64_t leafBytes = std::span(table.leafOfNode).size_bytes();
   m_descDirty |= fitBuffer(m_gpu, m_emissiveLeafTable, leafBytes, "emissive leaves", [this](BufferHandle b) { retireBuffer(b); });
   if(leafBytes)
     m_gpu.upload(m_emissiveLeafTable, 0, std::as_bytes(std::span(table.leafOfNode)));
   m_descDirty |= m_emissiveCount != table.triangles.size() || m_emissiveTotalWeight != table.totalWeight
                  || m_emissiveMeanLum != table.meanLum || m_emissiveGroupCount != table.cutCount
-                 || m_emissiveLeafCount != table.leafOfNode.size();
+                 || m_emissiveLeafCount != table.leafOfNode.size() || m_glowCount != table.glows.size();
   // what the light pick has to choose among, said when it changes (a scene's first upload, a lamp added)
   if(m_emissiveCount != table.triangles.size() || m_emissiveNodeCount != table.groups.size() || m_loggedLightCount != m_lightCount)
-    LOGI("[Lights] %u punctual lights; %zu emitters, %zu emissive triangles; light tree of %zu nodes, cut %u\n", m_lightCount,
-         emitters.size(), table.triangles.size(), table.groups.size(), table.cutCount);
+    LOGI("[Lights] %u punctual lights; %zu emitters, %zu emissive triangles; light tree of %zu nodes, cut %u; %zu boxes for the rasterizer\n", m_lightCount,
+         emitters.size(), table.triangles.size(), table.groups.size(), table.cutCount, table.glows.size());
   m_loggedLightCount    = m_lightCount;
   m_emissiveGroupCount  = table.cutCount;
   m_emissiveNodeCount   = uint32_t(table.groups.size());
   m_emissiveLeafCount   = uint32_t(table.leafOfNode.size());
+  m_glowCount           = uint32_t(table.glows.size());
   m_emissiveCount       = uint32_t(table.triangles.size());
   m_emissiveTotalWeight = table.totalWeight;
   m_emissiveMeanLum     = table.meanLum;
@@ -5281,7 +5289,7 @@ size_t Residency::liveBuffers() const
   for(const std::optional<Prim>& p : m_prims)
     n += p ? (p->indices ? 1 : 0) + (p->micromapIndices ? 1 : 0) : 0;
   for(BufferHandle b : {m_renderNodes, m_renderPrims, m_sceneDesc, m_materialTable, m_textureInfoTable, m_lightTable,
-                        m_emissiveTable, m_emissiveGroupTable, m_emissiveLeafTable, m_iesTable, m_jointPack, m_normalPack, m_weightPack, m_dualQuatPack, m_prevPositionTable,
+                        m_emissiveTable, m_emissiveGroupTable, m_emissiveLeafTable, m_glowTable, m_iesTable, m_jointPack, m_normalPack, m_weightPack, m_dualQuatPack, m_prevPositionTable,
                         m_prevWorldTable, m_chainScratch, m_unitAxes, m_waterGrids, m_waterCells, m_waterRefs, m_waterItems})
     n += b ? 1 : 0;
   return n;
@@ -5374,7 +5382,7 @@ MemoryLedger Residency::ledger() const
     if(std::any_of(hits.bins.begin(), hits.bins.end(), [](uint64_t b) { return b > 0; }))
       out.hits.push_back({hits.owner.prop, hits.owner.local, hits.bins});
   for(BufferHandle s : {m_renderNodes, m_renderPrims, m_sceneDesc, m_materialTable, m_textureInfoTable, m_lightTable, m_emissiveTable, m_emissiveGroupTable,
-                        m_emissiveLeafTable, m_iesTable, m_jointPack, m_normalPack, m_weightPack, m_dualQuatPack, m_prevPositionTable, m_prevWorldTable,
+                        m_emissiveLeafTable, m_glowTable, m_iesTable, m_jointPack, m_normalPack, m_weightPack, m_dualQuatPack, m_prevPositionTable, m_prevWorldTable,
                         m_waterGrids, m_waterCells, m_waterRefs, m_waterItems})
     out.total.scene += bytes(s);
   out.total.scene += (m_tlas ? m_gpu.accelBytes(m_tlas) : 0) + m_gpu.buildScratchBytes();

@@ -307,6 +307,7 @@ shaders/
 ├── gi_rays.h.slang             # ...the rays of the bounced light, the probes' and the occlusion pass's, and what one brings back
 ├── light_clusters.h.slang      # Rasterizer: the view's clusters and which lights reach one (unit-tested as C++)
 ├── light_clusters.slang        # ...the pass that lists them
+├── glow_lights.h.slang         # Rasterizer: what glows as boxes, and what one lights a surface with (unit-tested as C++)
 ├── sky_background.h.slang      # Background (sun-bearing) field for authored skies; shared by both paths
 ├── sky_background.slang        # Rasterizer background pass that draws it
 ├── sky_world.h.slang           # The physical sky round a planet that stands in the scene: the sky a ray sees
@@ -1261,7 +1262,8 @@ what it has of its own is how light is gathered. A frame, in order (`Rasterizer:
 2. **Sun shadow map**: depth along the one directional light `shadow_fit.hpp` picks, sampled with a
    penumbra that widens with distance from the caster.
 3. **Depth prepass**: opaque and cutout surfaces, with a G-buffer of position, normal and motion, so the
-   main pass shades each pixel once.
+   main pass shades each pixel once. The normal carries whether the surface may let light through: the lights
+   behind one that does not need no shadow ray.
 4. **Occlusion** (`raster_occlusion.slang`): the other lights' shadows, the ambient occlusion and,
    when asked for, the light bounced off what is about, traced against the TLAS at half resolution, a few rays a texel. Each frame's
    rays are added to what the same surface had in the frames before, found by its motion, and the sum is
@@ -1280,6 +1282,15 @@ over instead of the scene's. How a light is rated, and why the clusters are the 
 [`shaders/light_clusters.h.slang`](../shaders/light_clusters.h.slang). A list leaves out only what cannot
 light its cell, or its weakest where more reach it than it holds. A lamp with no range reaches every cell,
 however far, so **a large level's lamps need a range** (`KHR_lights_punctual`) to be culled.
+
+**What glows is a light as well** (`rasterGlow`). The host fits boxes to each emitting mesh, a box for each part
+that stands apart (`glowBoxes`, `src/scene_gpu_tables.cpp`), with what every side of it sends. The boxes are in
+the lists beside the lamps, so a sign or a strip lamp lights what is near with a shadow and a highlight, for what
+a lamp costs. [`shaders/glow_lights.h.slang`](../shaders/glow_lights.h.slang) has what a box does to a surface,
+and how far it reaches: that goes with the exposure, as a mesh has no range to author, and past it the probes
+have its light. A mesh far from a
+box or many small ones (a curved tube, a lit chandelier) is as coarse as its boxes, and an emissive texture
+counts by its mean over each triangle.
 
 The draws are recorded once and replayed until something changes (`freeRecordCommandBuffer`). A still
 view stops drawing once its bounced light has settled (`Rasterizer::framesToSettle`).
@@ -1312,8 +1323,10 @@ blended surfaces, hair, and what a surface reflects. Both send their rays with
 - **What is small and bright is picked, not left for a ray to meet by chance**: the emissive surfaces, through
   the path tracer's light tree, and the bright spot a lamp throws on what is close to it. Rays that meet
   either by chance leave it out, so nothing counts twice.
-- **Emissive surfaces light the scene through it**, and only through it: a sign or a strip lamp gives soft
-  light, but no highlight.
+- **What an emitter sends a surface straight is not in it** while the emitters are among the frame's lights
+  (`SceneFrameInfo::rasterGlow`): the probes have then what the surfaces it lights send on, and beyond a box's
+  reach as such a light the box itself, handed over bit by bit (`glowShare`) so that no light is lost. Without
+  probes what is beyond is dropped.
 - **It is stored in half floats**, times a scale that follows the exposure (`SceneFrameInfo::rasterLightScale`),
   as a scene's light can be far too dim for them.
 - **The environment comes through it as well**: a surface takes the sky by how much of it the probes see, in
