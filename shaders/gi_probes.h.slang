@@ -46,10 +46,18 @@ static const int GI_DEPTH_SIDE = 8;
 
 // The rays of a round
 static const int GI_RAYS = 64;
+// ...and the points of lamps' bright spots picked beside them (gi_rays.h.slang)
+static const int GI_SPOTS = 8;
+// The floats of a round: four a ray, and eight a spot
+static const int GI_ROUND = 4 * GI_RAYS + 8 * GI_SPOTS;
 // The rounds a probe averages over: the newest weighs one in this many
-static const float GI_MAX_COUNT = 16.0F;
+static const float GI_MAX_COUNT = 32.0F;
 // ...and one whose light is on its way somewhere (giChanging) keeps no more than this many
 static const float GI_CHANGED_COUNT = 1.0F;
+// The most a ray brings a probe, against the brightest it holds on the mean: what is thousands of times as
+// bright as the room, met by one ray in as many rounds, would light the probe's whole surroundings for all
+// of them, a pale blob on the wall by it
+static const float GI_BRIGHTEST_RAY = 64.0F;
 // How fast that is judged, and how one-sided its rounds must be (test_gi_probes.cpp has what these give)
 static const float GI_TREND_RATE    = 0.0625F;
 static const float GI_TREND_ONE_WAY = 0.6F;

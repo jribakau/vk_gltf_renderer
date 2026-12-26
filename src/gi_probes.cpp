@@ -135,7 +135,7 @@ void GiProbes::cmdUpdate(VkCommandBuffer cmd, Resources& resources, const glm::v
     };
     make(m_table, shaderio::GI_HEADER + size_t(shaderio::GI_PROBES) * shaderio::GI_STRIDE);
     NVVK_DBG_NAME(m_table.buffer);
-    make(m_rays, size_t(kMaxUpdates) * shaderio::GI_RAYS * 4);
+    make(m_rays, size_t(kMaxUpdates) * shaderio::GI_ROUND);
     NVVK_DBG_NAME(m_rays.buffer);
     make(m_updates, size_t(kMaxUpdates));
     NVVK_DBG_NAME(m_updates.buffer);
@@ -190,5 +190,5 @@ void GiProbes::cmdUpdate(VkCommandBuffer cmd, Resources& resources, const glm::v
                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_blendPipeline);
   vkCmdDispatch(cmd, uint32_t(m_places.size()), 1, 1);
-  nvvk::cmdMemoryBarrier(cmd, kCompute, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+  nvvk::cmdMemoryBarrier(cmd, kCompute, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute, VK_ACCESS_2_SHADER_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
 }

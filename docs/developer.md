@@ -298,12 +298,13 @@ shaders/
 ├── invalid_samples.h.slang     # A frame's block of non-finite samples and guides: counts and the first pixels
 ├── gltf_light_ies.h.slang      # EXT_lights_ies: photometric-profile falloff lookup
 ├── gltf_raster.slang           # Rasterizer: vertex, fragment, depth prepass, shadow map, ground
-├── raster_occlusion.slang      # Rasterizer: its traced occlusion and shadows, at half resolution
+├── raster_occlusion.slang      # Rasterizer: its traced shadows, bounced light and occlusion, at half resolution and over frames
 ├── raster_rays.h.slang         # ...the shadow and occlusion rays both of those trace
 ├── scene_rays.h.slang          # ...how much of a ray gets through the scene; the probes' too
 ├── raster_ibl.h.slang          # Rasterizer: the light about a surface, from the probes and the environment
 ├── gi_probes.h.slang           # Rasterizer: the bounced light's probes, their table and its lookup (unit-tested as C++)
 ├── gi_probes.slang             # ...the passes that trace their rays and fold them in
+├── gi_rays.h.slang             # ...the rays of the bounced light, the probes' and the occlusion pass's, and what one brings back
 ├── light_clusters.h.slang      # Rasterizer: the view's clusters and which lights reach one (unit-tested as C++)
 ├── light_clusters.slang        # ...the pass that lists them
 ├── sky_background.h.slang      # Background (sun-bearing) field for authored skies; shared by both paths
@@ -1259,13 +1260,15 @@ what it has of its own is how light is gathered. A frame, in order (`Rasterizer:
 1. **Background**: the baked environment, or an authored sky's own pass (`sky_background.slang`).
 2. **Sun shadow map**: depth along the one directional light `shadow_fit.hpp` picks, sampled with a
    penumbra that widens with distance from the caster.
-3. **Depth prepass**: opaque and cutout surfaces, with a G-buffer of position and normal, so the main
-   pass shades each pixel once.
-4. **Occlusion**: ambient occlusion and the other lights' shadows, traced against the TLAS at half
-   resolution and filtered (`raster_occlusion.slang`). The strongest lights of a cluster have a shadow
-   each; the rest share one, so its cost does not grow with their number.
+3. **Depth prepass**: opaque and cutout surfaces, with a G-buffer of position, normal and motion, so the
+   main pass shades each pixel once.
+4. **Occlusion** (`raster_occlusion.slang`): the other lights' shadows, the ambient occlusion and,
+   when asked for, the light bounced off what is about, traced against the TLAS at half resolution, a few rays a texel. Each frame's
+   rays are added to what the same surface had in the frames before, found by its motion, and the sum is
+   filtered over the surface. The strongest lights of a cluster have a shadow each; the rest share one, so
+   its cost does not grow with their number.
 5. **Main pass**: the lights of the fragment's cluster, plus the [bounced light](#bounced-light) where
-   the frame has probes and the prefiltered environment cubes alone where it has none. Which list a
+   the frame has it and the prefiltered environment cubes alone where it has none. Which list a
    surface is drawn in follows its material (`MaterialBits`, `SceneGpuView::DrawList`). With a
    transmitting surface in the scene the opaque image is captured first, for it to refract.
 6. **DLSS Super Resolution**, when on, from motion vectors that follow the camera, each instance and
@@ -1281,8 +1284,12 @@ however far, so **a large level's lamps need a range** (`KHR_lights_punctual`) t
 The draws are recorded once and replayed until something changes (`freeRecordCommandBuffer`). A still
 view stops drawing once its bounced light has settled (`Rasterizer::framesToSettle`).
 
+To see the light apart, `dbgVisualization` has views of the lamps' share, the bounced share, the occlusion,
+how many frames a pixel has added up, and the probes (`enum Visualization`). DLSS alters what the last three
+show, so read their values with `dlssQuality` off.
+
 **What it does not draw yet**, all of it the path tracer's alone: reflections of the
-scene, direct light from emissive meshes, the hair fibre and subsurface models, volumetric haze and
+scene, the hair fibre and subsurface models, volumetric haze and
 shafts, clouds, rain, water, the lens and film effects a ray carries, and a planet's sea and ground. No
 geometry is culled, so it is not yet fit for a large level.
 
@@ -1295,8 +1302,20 @@ a ray meets is lit by the scene's lights and by the probes themselves, so each r
 probe is stored, blended and looked up, and how a wall between it and a surface is told, is in
 [`shaders/gi_probes.h.slang`](../shaders/gi_probes.h.slang).
 
+The probes are coarse, so where the occlusion pass has a pixel it can gather the matt share of the light there
+itself (`rasterBounceRays`, added up over `rasterHistory` frames). **This is off**, as its history now and then
+picks up another layer of the pass's image (see `Rasterizer::m_bounceRays`). When on, its rays end at the probes, which bring the
+later bounces, start off a surface that has just come into view, and light what the pass does not cover:
+blended surfaces, hair, and what a surface reflects. Both send their rays with
+[`shaders/gi_rays.h.slang`](../shaders/gi_rays.h.slang).
+
+- **What is small and bright is picked, not left for a ray to meet by chance**: the emissive surfaces, through
+  the path tracer's light tree, and the bright spot a lamp throws on what is close to it. Rays that meet
+  either by chance leave it out, so nothing counts twice.
 - **Emissive surfaces light the scene through it**, and only through it: a sign or a strip lamp gives soft
-  light and no sharp shadow, and one much smaller than the probes' spacing flickers. Put a lamp there too.
+  light, but no highlight.
+- **It is stored in half floats**, times a scale that follows the exposure (`SceneFrameInfo::rasterLightScale`),
+  as a scene's light can be far too dim for them.
 - **The environment comes through it as well**: a surface takes the sky by how much of it the probes see, in
   its reflections too (`raster_ibl.h.slang`), so a closed room is not lit by it. Past the widest grid the
   environment lights everything, as it does with the probes off.

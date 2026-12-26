@@ -228,7 +228,11 @@ enum Visualization
   eTriangleSize,      // how large the mesh's triangles are, on a log scale (triangleSizeRamp, viridis)
   eBackFacingNormal,  // where the shading normal turns away from the eye, the bump past the silhouette
   // The rasterizer's light (gltf_raster.slang); the path tracer draws its picture
-  eLightProbes,  // the nearest probes: green those that light it, red those shut in something, blue those not yet known
+  eLightDirect,     // the lamps' and the sun's, shadowed
+  eLightBounced,    // what arrives of the scene's own light and the sky's, before the surface's colour
+  eLightOcclusion,  // how open the surface's surroundings are
+  eLightHistory,    // for how many frames a pixel's rays have added up: black none, white all it keeps
+  eLightProbes,     // the nearest probes: green those that light it, red those shut in something, blue those not yet known
 };
 
 
@@ -649,7 +653,13 @@ struct SceneFrameInfo
   // The rasterizer: mips finer (negative) or coarser than the pixels it draws ask for. DLSS makes a larger
   // picture of them, which its textures have to be sharp enough for. (In a pad.)
   float  rasterMipBias = 0.0F;
-  float  _worldAirPad2 = 0.0F;
+  // ... and which frame this is, for its rays' noise: another every frame, so that what is averaged over
+  // frames (the occlusion pass's history, DLSS) sees it go. (In a pad.)
+  int    rasterFrame = 0;
+  // ... and what its bounced light is stored times, for half floats to have the range for it: the shown
+  // exposure, some stops up. (Appended.)
+  float  rasterLightScale = 1.0F;
+  float  _rasterPad       = 0.0F;
 };
 
 enum PathtracerFlags
@@ -788,7 +798,7 @@ struct RasterPushConstant
   int             blendPass        = 0;       // RasterBlendPass: which texels of a blended surface this draw keeps
   int             occlusionReady   = 0;       // 1 = the occlusion pass traced this frame (set 3, binding 1)
   int             prepassDepth     = 0;       // 1 = the depth prepass drew the opaque buckets: cutouts are tested
-  int             prepassPad       = 0;
+  int             bouncedFrames    = 0;       // ... and the light bounced about each texel, over so many frames at most (0: not)
   float2          mouseCoord       = {0, 0};  // Mouse coordinates (use for debug)
   SceneFrameInfo* frameInfo;                  // Camera info (incl. viewProjMatrix, prevMVP, jitter)
   GltfScene*      gltfScene;                  // GLTF scene
@@ -812,36 +822,50 @@ struct GiProbesPushConstant
   SceneFrameInfo* frameInfo;
   GltfScene*      gltfScene;
   uint*           probes;   // the table: GI_HEADER words, then GI_PROBES rows of GI_STRIDE (gi_probes.h.slang)
-  uint*           rays;     // this round's rays: GI_RAYS a probe updated, four floats each
+  uint*           rays;     // this round's rays and picked spots: GI_ROUND floats a probe updated
   uint*           updates;  // the probes this frame updates, by their place in the table
   float3          eye;      // the cascades stand around it
   int             round;    // counts the frames, for the rays' turn
 };
 
 
-// The rasterizer's occlusion pass (raster_occlusion.slang, Rasterizer::traceOcclusion): after a
-// depth prepass writes each pixel's position and normal (the G-buffer), it traces the ambient
-// occlusion and the shadows of the lights the shadow map does not cover once per half-resolution
-// texel, then filters them; the raster's light loop reads the result (set 3, binding 1).
+// The rasterizer's occlusion pass (raster_occlusion.slang, Rasterizer::traceOcclusion): after a depth
+// prepass writes each pixel's position, normal and motion (the G-buffer), it traces the shadows of the
+// lights the shadow map does not cover, the light bounced off the surfaces about and the ambient
+// occlusion, a few rays a half-resolution texel; adds them to the frames before; and filters the sum.
+// The raster's fragments read the result (set 3, binding 1).
 enum RasterOcclusionBindings
 {
-  eRasterOccTlas     = 0,  // the scene's TLAS
-  eRasterOccGbuffer  = 1,  // the prepass's G-buffer: world position (xyz, float bits), octahedral normal (w)
-  eRasterOccRaw      = 2,  // the traced texels, RASTER_OCCLUSION_LAYERS of them (raster_rays.h.slang)
-  eRasterOccFiltered = 3,  // the same after the depth-aware filter: what the raster reads
+  eRasterOccTlas      = 0,  // the scene's TLAS
+  eRasterOccGbuffer   = 1,  // the prepass's G-buffer: world position (xyz, float bits), octahedral normal (w)
+  eRasterOccMotion    = 2,  // ... its motion to the frame before in pixels (xy) and its depth then (z)
+  eRasterOccHistory   = 3,  // the texels as they had added up by the frame before
+  eRasterOccOldNormal = 4,  // ... and their normals
+  eRasterOccSum       = 5,  // the same for this frame, for the next
+  eRasterOccNormal    = 6,
+  eRasterOccFrom      = 7,  // what a step reads, RASTER_OCCLUSION_LAYERS layers (raster_rays.h.slang)
+  eRasterOccTo        = 8,  // what it writes
 };
 
-#define RASTER_OCCLUSION_LAYERS 3
+#define RASTER_OCCLUSION_LAYERS 5
 
 struct RasterOcclusionPushConstant
 {
   SceneFrameInfo* frameInfo;
   GltfScene*      gltfScene;
-  uint*           lightClusters;   // as the raster's
-  int             aoRays     = 0;  // occlusion rays per texel (0: none)
-  int             shadowRays = 0;  // rays per light (0: none)
-  int             groundOn   = 0;  // the infinite plane is drawn: texels without a surface trace the floor
-  int             pad        = 0;
+  uint*           lightClusters;         // as the raster's
+  uint*           oldClusters;           // ... as they were in the frame before
+  uint*           probes;                // the probes' bounced light, as the raster's; null: none
+  float3          eye        = float3(0.0F);
+  int             aoRays     = 0;        // occlusion rays per texel (0: none)
+  int             shadowRays = 0;        // rays per light (0: none)
+  int             giRays     = 0;        // rays per texel for the bounced light (0: none, the probes have it)
+  int             groundOn   = 0;        // the infinite plane is drawn: texels without a surface trace the floor
+  int             historyOn  = 0;        // there is a frame before to add to
+  float2          oldJitter  = {0, 0};   // its SceneFrameInfo::jitter
+  float           oldLight   = 1.0F;     // the frame's SceneFrameInfo::rasterLightScale over that one's
+  int             stride     = 1;        // how far apart, in texels, the filter's step takes its samples
+  int             history    = 1;        // the most frames a texel adds up
 };
 
 // Background pass for authored skies (rasterizer). The sky parameters ride in SceneFrameInfo

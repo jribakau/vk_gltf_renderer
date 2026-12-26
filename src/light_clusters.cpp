@@ -24,14 +24,21 @@ static constexpr uint32_t    kGroup          = 64;  // light_clusters.slang's wo
 
 static constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 
+static constexpr VkDeviceSize kTableBytes = VkDeviceSize(shaderio::LC_CLUSTERS) * shaderio::LC_STRIDE * sizeof(uint32_t);
+
 void LightClusters::init(Resources& resources)
 {
   const VkDevice device = resources.allocator.getDevice();
 
-  NVVK_CHECK(resources.allocator.createBuffer(m_table, VkDeviceSize(shaderio::LC_CLUSTERS) * shaderio::LC_STRIDE * sizeof(uint32_t),
-                                              VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
+  for(nvvk::Buffer* table : {&m_table, &m_oldTable})
+  {
+    NVVK_CHECK(resources.allocator.createBuffer(*table, kTableBytes,
+                                                VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT
+                                                    | VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT));
+    resources.appMemoryTracker.track(kMemoryCategory, table->allocation);
+  }
   NVVK_DBG_NAME(m_table.buffer);
-  resources.appMemoryTracker.track(kMemoryCategory, m_table.allocation);
+  NVVK_DBG_NAME(m_oldTable.buffer);
 
   // everything is reached by its address: no descriptors
   const VkPushConstantRange pushConstant{.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = sizeof(shaderio::LightClusterPushConstant)};
@@ -63,12 +70,15 @@ void LightClusters::init(Resources& resources)
 void LightClusters::deinit(Resources& resources)
 {
   const VkDevice device = resources.allocator.getDevice();
-  if(m_table.buffer != VK_NULL_HANDLE)
+  for(nvvk::Buffer* table : {&m_table, &m_oldTable})
   {
-    resources.appMemoryTracker.untrack(kMemoryCategory, m_table.allocation);
-    resources.allocator.destroyBuffer(m_table);
+    if(table->buffer != VK_NULL_HANDLE)
+    {
+      resources.appMemoryTracker.untrack(kMemoryCategory, table->allocation);
+      resources.allocator.destroyBuffer(*table);
+    }
+    *table = {};
   }
-  m_table = {};
   vkDestroyPipeline(device, m_pipeline, nullptr);
   vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
   m_pipeline       = {};
@@ -79,8 +89,14 @@ void LightClusters::cmdBuild(VkCommandBuffer cmd, Resources& resources, nvvk::Pr
 {
   auto section = profiler->cmdFrameSection(cmd, "Light Clusters");
 
-  // the previous frame's draws read the lists
-  nvvk::cmdMemoryBarrier(cmd, kReaders, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+  // the previous frame's draws read the lists, and its passes the ones before
+  nvvk::cmdMemoryBarrier(cmd, kReaders, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                         VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+  const VkBufferCopy whole{.size = kTableBytes};
+  vkCmdCopyBuffer(cmd, m_table.buffer, m_oldTable.buffer, 1, &whole);
+  nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                         VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
 
   const shaderio::LightClusterPushConstant push{
       .frameInfo     = (shaderio::SceneFrameInfo*)resources.bFrameInfo.address,

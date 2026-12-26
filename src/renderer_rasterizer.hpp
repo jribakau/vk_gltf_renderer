@@ -53,8 +53,9 @@ public:
   void onRender(VkCommandBuffer cmd, Resources& resources) override;
   void onSceneInvalidated(Resources& resources) override;
 
-  // How many frames a still view goes on changing for: while its bounced light settles. 0 with no probes
-  int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources); }
+  // How many frames a still view goes on changing for: while its bounced light settles, and its traced rays
+  // add up
+  int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources) + m_occHistoryFrames; }
   void notifyDlssContentReset(Resources& resources) override;
 
   bool compileShader(Resources& resources, bool fromFile = true) override;
@@ -187,6 +188,11 @@ private:
   VkDescriptorSetLayout      m_tlasLayout{};
   int                        m_rtShadowRays = 4;  // rasterShadowRays: rays per light, 0 none
   int                        m_aoRays       = 4;  // rasterAoRays: ambient occlusion rays per texel, 0 none
+  // rasterBounceRays: rays per texel for the bounced light, 0 none. TODO: off until its history is sound. Now
+  // and then accumulateMain (raster_occlusion.slang) reads the occlusion and depth of the frame before where it
+  // asks for the light's colour, and the picture goes green (driver 621.47, not with a still history).
+  int                        m_bounceRays   = 0;
+  int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};
   int                        m_recordedRtShadowRays = -1;
   int                        m_recordedAoRays       = -1;
@@ -199,23 +205,35 @@ private:
   bool     m_texturesCame = false;  // the scene's first textures: until then what it bounces is the stand-in's colour
 
   // Depth prepass and occlusion pass (raster_occlusion.slang). The prepass draws the opaque surfaces'
-  // depth and a G-buffer (position, normal), so the main pass shades each pixel once; the occlusion
-  // pass traces the ambient occlusion and the shadows of the lights the shadow map does not cover
-  // once per half-resolution texel and filters them, and the main pass reads them through set 3.
+  // depth and a G-buffer (position, normal, motion), so the main pass shades each pixel once; the
+  // occlusion pass traces the shadows of the lights the shadow map does not cover, the light bounced off
+  // the surfaces about and the ambient occlusion, a few rays a half-resolution texel, adds them to the
+  // frames before and filters them, and the main pass reads them through set 3.
   // Tracing them in the fragment shader instead cost about 60 ms per ray at 4K.
   VkShaderEXT              m_prepassFragmentShader{};
   nvvk::Image              m_occGbuffer{};   // R32G32B32A32_UINT at the render extent
-  nvvk::Image              m_occRaw{};       // R16G16B16A16_SFLOAT, RASTER_OCCLUSION_LAYERS layers, half the render extent
-  nvvk::Image              m_occFiltered{};  // the same, filtered: what the main pass reads
+  nvvk::Image              m_occMotion{};    // R16G16B16A16_SFLOAT, the same extent: where the surface was a frame before
+  // Half the render extent. The texels are R16G16B16A16_SFLOAT, RASTER_OCCLUSION_LAYERS layers.
+  std::array<nvvk::Image, 2> m_occSum{};     // as they have added up: this frame's and the last one's, by turns
+  std::array<nvvk::Image, 2> m_occNormal{};  // ... and the normals of what they are of, R32_UINT
+  std::array<nvvk::Image, 2> m_occWork{};    // the filter's steps; the first is what the main pass reads
+  int                      m_occTurn         = 0;      // which of m_occSum the frame writes
+  uint64_t                 m_occFrame        = 0;      // the frame the other holds (Resources::drawnFrameCount); 0 none
+  glm::vec2                m_occJitter       = {};     // that frame's SceneFrameInfo::jitter
+  float                    m_occLight        = 1.0F;   // ... and ::rasterLightScale
+  glm::vec2                m_frameJitter     = {};     // this one's
   VkExtent2D               m_occExtent{};
   nvvk::DescriptorBindings m_occBindings;
   VkDescriptorSetLayout    m_occDescLayout{};
   VkPipelineLayout         m_occLayout{};
   VkPipeline               m_occTracePipeline{};
-  VkPipeline               m_occBlurPipeline{};
+  VkPipeline               m_occAccumulatePipeline{};
+  VkPipeline               m_occFilterPipeline{};
   VkImageView              m_recordedOcclusionView{};  // the view the recorded commands bake (set 3)
   void                     initOcclusion(Resources& resources);
+  void                     createOcclusionPipelines(Resources& resources, bool fromFile);
   void                     deinitOcclusion(Resources& resources);
+  std::vector<nvvk::Image*> occlusionImages();
   void                     ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent);
   void                     renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent, VkImageView depthView);
   void                     traceOcclusion(VkCommandBuffer cmd, Resources& resources);

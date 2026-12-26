@@ -38,7 +38,7 @@ public:
   bool active(const Resources& resources) const;
 
   // One round for some of the probes around `eye`, from the frame in Resources::bFrameInfo, which must be
-  // written and visible to compute. The table is ready for fragment shaders after it.
+  // written and visible to compute. The table is ready for compute and fragment shaders after it.
   void cmdUpdate(VkCommandBuffer cmd, Resources& resources, const glm::vec3& eye, nvvk::ProfilerGpuTimer* profiler);
 
   void clear() { m_fresh = true; }
@@ -50,7 +50,7 @@ public:
   uint32_t* table() const { return reinterpret_cast<uint32_t*>(m_table.address); }
 
 private:
-  int   m_probesPerFrame = 1536;
+  int   m_probesPerFrame = 4096;
   float m_spacing        = 0.5F;
 
   GiSchedule            m_schedule;

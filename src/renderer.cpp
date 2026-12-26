@@ -1398,7 +1398,9 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
       }
     }
     // Update the camera information
-    m_prevMVP = finfo.viewProjMatrix;
+    m_prevMVP              = finfo.viewProjMatrix;
+    finfo.rasterFrame      = int(m_resources.drawnFrameCount);
+    finfo.rasterLightScale = m_resources.rasterLightScale();
 
     vkCmdUpdateBuffer(cmd, m_resources.bFrameInfo.buffer, 0, sizeof(shaderio::SceneFrameInfo), &finfo);
     // Update the sky
@@ -1651,8 +1653,11 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
   // the image pre-exposed (Settings::ptOutputScale): its exposure that much less
   shaderio::TonemapperData tonemapperData = m_resources.shownTonemapper();
   // (the Time view's colours are display values too, though its paths are the shaded image's)
+  // (the rasterizer's two views of its light are of light as well: seen at the picture's exposure)
   const bool               vizNormal      = (m_resources.settings.visualization == shaderio::Visualization::eRendered
-                          || m_resources.settings.visualization == shaderio::Visualization::eClay)
+                          || m_resources.settings.visualization == shaderio::Visualization::eClay
+                          || m_resources.settings.visualization == shaderio::Visualization::eLightDirect
+                          || m_resources.settings.visualization == shaderio::Visualization::eLightBounced)
                          && !PathTracer::pixelTimeOn(m_resources);
   if(!vizNormal || usingGuideBuffer)
     tonemapperData.isActive = 0;

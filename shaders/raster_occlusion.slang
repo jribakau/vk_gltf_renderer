@@ -3,38 +3,57 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The real-time view's traced occlusion and shadows, once per pixel (Rasterizer::traceOcclusion).
+// The real-time view's traced light, once per half-resolution texel (Rasterizer::traceOcclusion): the
+// shadows of the lights the shadow map does not cover (the ones that reach the texel's cluster:
+// light_clusters.h.slang), the light bounced off the surfaces about, and the ambient occlusion.
 //
 // Traced in the raster's fragment shader they cost about 60 ms per ray at 4K: every overdrawn
 // fragment traced, and the uber-shader hid the rays' latency poorly. Here a depth prepass has
-// already found each pixel's visible surface (the G-buffer: its position and geometric normal), so
-// traceMain traces the ambient occlusion and the shadows of the lights the shadow map does not
-// cover (the ones that reach the texel's cluster: light_clusters.h.slang) once per half-resolution
-// texel, from a lean shader, and blurMain filters the result over the texels at the same depth. The raster's fragments read it back with a depth-aware upsample.
+// already found each pixel's visible surface (the G-buffer), and a lean shader traces from it.
+//
+//  - traceMain sends a few rays a texel, others every frame.
+//  - accumulateMain adds them to what the same surface had in the frames before, which it finds by the
+//    prepass's motion; and lets go of what no longer holds: a shadow that has moved on, a lamp gone out.
+//  - filterMain, twice, takes the mean over the texels of the same surface, wide where a texel has added up
+//    little, and not across an edge its shadows have.
+//
+// The raster's fragments read the result with an upsample that keeps to their surface (rasterOcclusion).
 
 #include "gltf_scene_io.h.slang"
 #include "gltf_vertex_access.h.slang"
 #include "gltf_material_eval.h.slang"
 #include "shaderio.h"
 #include "nvshaders/functions.h.slang"
+#include "nvshaders/random.h.slang"
 #include "nvshaders/light_contrib.h.slang"
 #include "nvshaders/ray_utils.h.slang"  // pointOffset, for get_hit.h.slang
+#include "nvshaders/pbr_ibl_eval.h.slang"
 #include "sky_background.h.slang"  // makeSkySunLight, applySkySunLight
 #include "ground.h.slang"
+#include "common.h.slang"
 #include "gltf_light_ies.h.slang"
+#include "light_pick.h.slang"  // for light_tree.h.slang
+#include "light_tree.h.slang"
 
 // clang-format off
-[[vk::push_constant]]                                           ConstantBuffer<RasterOcclusionPushConstant> pushConst;
-[[vk::binding(BindingPoints::eTextures, 0)]]                    Texture2D                       allImages[];
-[[vk::binding(BindingPoints::eSamplers, 0)]]                    SamplerState                    allSamplers[];
-[[vk::binding(RasterOcclusionBindings::eRasterOccTlas, 1)]]     RaytracingAccelerationStructure g_tlas;
-[[vk::binding(RasterOcclusionBindings::eRasterOccGbuffer, 1)]]  RWTexture2D<uint4>              g_gbuffer;
-[[vk::binding(RasterOcclusionBindings::eRasterOccRaw, 1)]]      RWTexture2DArray<float4>        g_raw;
-[[vk::binding(RasterOcclusionBindings::eRasterOccFiltered, 1)]] RWTexture2DArray<float4>        g_filtered;
+[[vk::push_constant]]                                            ConstantBuffer<RasterOcclusionPushConstant> pushConst;
+[[vk::binding(BindingPoints::eTextures, 0)]]                     Texture2D                       allImages[];
+[[vk::binding(BindingPoints::eSamplers, 0)]]                     SamplerState                    allSamplers[];
+[[vk::binding(BindingPoints::eTexturesCube, 0)]]                 SamplerCube                     texturesCube[];
+[[vk::binding(RasterOcclusionBindings::eRasterOccTlas, 1)]]      RaytracingAccelerationStructure g_tlas;
+[[vk::binding(RasterOcclusionBindings::eRasterOccGbuffer, 1)]]   RWTexture2D<uint4>              g_gbuffer;
+[[vk::binding(RasterOcclusionBindings::eRasterOccMotion, 1)]]    RWTexture2D<float4>             g_motion;
+[[vk::binding(RasterOcclusionBindings::eRasterOccHistory, 1)]]   RWTexture2DArray<float4>        g_history;
+[[vk::binding(RasterOcclusionBindings::eRasterOccOldNormal, 1)]] RWTexture2D<uint>               g_oldNormal;
+[[vk::binding(RasterOcclusionBindings::eRasterOccSum, 1)]]       RWTexture2DArray<float4>        g_sum;
+[[vk::binding(RasterOcclusionBindings::eRasterOccNormal, 1)]]    RWTexture2D<uint>               g_normal;
+[[vk::binding(RasterOcclusionBindings::eRasterOccFrom, 1)]]      RWTexture2DArray<float4>        g_from;
+[[vk::binding(RasterOcclusionBindings::eRasterOccTo, 1)]]        RWTexture2DArray<float4>        g_to;
 // clang-format on
 
 #include "surface_opacity.h.slang"
 #include "raster_rays.h.slang"
+#include "gi_rays.h.slang"
 
 // A world-space point on the pixel's camera ray at NDC depth `z` (fragmentGroundMain's)
 float3 unprojectPixel(float2 ndc, float z)
@@ -65,42 +84,115 @@ bool groundPoint(float2 pixel, out float3 P)
   return groundFadeWeight(P, fi) > 0.0;
 }
 
+// What a texel stands for: the surface at the top-left pixel of its 2x2 block
+struct TexelSurface
+{
+  float2 pixel;
+  float3 P;
+  float3 N;
+  bool   floor_;  // the infinite plane, which the prepass does not draw
+};
+
+// False where the texel has none
+bool texelSurface(int2 texel, out TexelSurface s)
+{
+  const uint2 pixel = min(uint2(texel) * 2u, uint2(pushConst.frameInfo.imageSize) - 1u);
+  const uint4 g     = g_gbuffer[pixel];
+  s.pixel           = float2(pixel);
+  s.P               = asfloat(g.xyz);
+  s.N               = float3(0.0, 1.0, 0.0);
+  s.floor_          = g.w == RASTER_GBUFFER_EMPTY;
+  if(s.floor_)
+    return pushConst.groundOn != 0 && groundPoint(s.pixel, s.P);
+  s.N = unpackOctNormal(g.w);
+  return true;
+}
+
+bool outside(uint3 tid)
+{
+  uint3 size;
+  g_to.GetDimensions(size.x, size.y, size.z);
+  return tid.x >= size.x || tid.y >= size.y;
+}
+
+RasterOcclusion texelOf(RWTexture2DArray<float4> image, int2 q)
+{
+  RasterOcclusion o;
+  for(int i = 0; i < RASTER_SHADOW_LAYERS; i++)
+    o.layers[i] = image[uint3(q, i)];
+  return o;
+}
+
+RasterBounced bouncedOf(RWTexture2DArray<float4> image, int2 q)
+{
+  return {image[uint3(q, RASTER_LAYER_LIGHT)], image[uint3(q, RASTER_LAYER_COLOUR)]};
+}
+
+void setTexel(RWTexture2DArray<float4> image, int2 q, RasterOcclusion o, RasterBounced b)
+{
+  for(int i = 0; i < RASTER_SHADOW_LAYERS; i++)
+    image[uint3(q, i)] = o.layers[i];
+  image[uint3(q, RASTER_LAYER_LIGHT)]  = b.light;
+  image[uint3(q, RASTER_LAYER_COLOUR)] = b.colour;
+}
+
+RasterOcclusion noSurface()
+{
+  RasterOcclusion o = rasterOcclusionNone();
+  o.layers[0].y     = 0.0;
+  return o;
+}
+
+// Light as a texel keeps it
+float3 storedLight(float3 light)
+{
+  return giFinite(light) ? toYCoCg(light * pushConst.frameInfo.rasterLightScale) : float3(0.0);
+}
+
+// The most a texel keeps of it: a half float holds little more
+static const float MOST_LIGHT = 6.0e4;
+
+// A texel's bounced light, no more than that in it
+RasterBounced boundLight(float4 light, float4 colour)
+{
+  const float most = light.x > MOST_LIGHT ? MOST_LIGHT / light.x : 1.0;
+  return {light * most, float4(colour.xy * most, colour.z, min(colour.w, MOST_LIGHT))};
+}
+
+// The bounced light the probes have for a texel (gi_probes.h.slang), as the texel keeps its own; false
+// where they have none
+bool probeLight(TexelSurface s, out RasterBounced b)
+{
+  b = rasterBouncedNone();
+  if(pushConst.probes == nullptr)
+    return false;
+  const GiAround about = giAround(pushConst.probes, pushConst.eye, s.P, s.N, normalize(pushConst.eye - s.P));
+  if(!(about.light.weight > 1.0e-3) || about.outside > 0.5)
+    return false;
+  const float3 c = storedLight(giIrradiance(about.light, s.N));
+  b              = {float4(c.x, s.N * (c.x * 2.0 / 3.0)), float4(c.yz, 0.0, c.x)};
+  return true;
+}
+
+// The most a ray brings back, against what the probes have there: a rare bright one would be a speck for
+// as long as the texel remembers it
+static const float GI_BRIGHTEST = 64.0;
+
 [shader("compute")]
 [numthreads(WORKGROUP_SIZE, WORKGROUP_SIZE, 1)]
 void traceMain(uint3 tid: SV_DispatchThreadID)
 {
-  uint3 rawSize;
-  g_raw.GetDimensions(rawSize.x, rawSize.y, rawSize.z);
-  if(tid.x >= rawSize.x || tid.y >= rawSize.y)
+  if(outside(tid))
     return;
-  uint2 fullSize;
-  g_gbuffer.GetDimensions(fullSize.x, fullSize.y);
-
-  // The texel stands for the top-left pixel of its 2x2 block
-  const uint2  pixel = min(tid.xy * 2u, fullSize - 1u);
-  const uint4  g     = g_gbuffer[pixel];
-
-  float3 P, N;
-  float  radius;
-  if(g.w != RASTER_GBUFFER_EMPTY)
+  TexelSurface s;
+  if(!texelSurface(int2(tid.xy), s))
   {
-    P      = asfloat(g.xyz);
-    N      = unpackOctNormal(g.w);
-    radius = AO_RADIUS_SURFACE;
-  }
-  else if(pushConst.groundOn != 0 && groundPoint(float2(pixel), P))
-  {
-    N      = float3(0.0, 1.0, 0.0);
-    radius = AO_RADIUS_FLOOR;
-  }
-  else
-  {
-    RasterOcclusion none = rasterOcclusionNone();
-    none.layers[0].y     = 0.0;
-    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-      g_raw[uint3(tid.xy, i)] = none.layers[i];
+    setTexel(g_to, int2(tid.xy), noSurface(), rasterBouncedNone());
     return;
   }
+  const float3 P  = s.P;
+  const float3 N  = s.N;
+  const float2 fp = s.pixel;
 
   // The surface as a hit: flat at the pixel, its rounding bound a float's at that distance, and
   // stepped off it no less than the raster's interpolated position can be off the BLAS's triangle
@@ -111,12 +203,56 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
   hit.shadowPos      = P;
   hit.offsetDistance = max(2e-6 * max(1.0, max(abs(P.x), max(abs(P.y), abs(P.z)))), 2e-5);
 
-  const float2 fp = float2(pixel);
-  const float  ao = rayTracedOcclusion(hit, N, radius, fp, pushConst.aoRays);
+  RasterOcclusion o             = noSurface();
+  RasterBounced   bounced       = rasterBouncedNone();
+  o.layers[0].x                 = 1.0;
+  o.layers[0].y                 = occlusionDepth(P);
+  const float radius            = s.floor_ ? AO_RADIUS_FLOOR : AO_RADIUS_SURFACE;
+  if(pushConst.giRays > 0)
+  {
+    // The light bounced about, and how open the surface is by the same rays
+    uint            seed  = xxhash32(uint3(uint2(fp), uint(pushConst.frameInfo.rasterFrame)));
+    const float     off   = max(2.0 * hit.offsetDistance, 1e-5);
+    const float2    noise = rasterNoise(fp, 0);
+    RasterBounced   known;
+    const float     most  = probeLight(s, known) ? GI_BRIGHTEST * known.light.x : 0.0;
+    float3          t, b;
+    orthonormalBasis(N, t, b);
+    float3 sum  = float3(0.0);
+    float3 from = float3(0.0);
+    float  open = 0.0;
+    for(int i = 0; i < pushConst.giRays; i++)
+    {
+      const float2 d   = diskPoint(i, pushConst.giRays, noise);
+      const float3 dir = normalize(d.x * t + d.y * b + sqrt(saturate(1.0 - dot(d, d))) * N);
+      const float4 r   = giTrace(P + N * off, dir, 0.4, true, seed);
+      float3       c   = storedLight(r.xyz);
+      if(most > 0.0 && c.x > most)
+        c *= most / c.x;
+      sum += c;
+      from += c.x * dir;
+      open += smoothstep(0.0, radius, abs(r.w));
+    }
+    sum /= float(pushConst.giRays);
+    from /= float(pushConst.giRays);
+    // ... and what they leave out: the emitters, and the lamps' bright spots
+    const GiSample glow = giGlowLight(P, N, off, seed);
+    GiSample       spot;
+    spot.light = giSpotLight(giLampSpot(P, N, seed), P + N * off, 0.0, spot.dir);
+    spot.light *= saturate(dot(N, spot.dir)) * M_1_PI;
+    const GiSample picked[2] = {glow, spot};
+    for(int i = 0; i < 2; i++)
+    {
+      const float3 c = storedLight(picked[i].light);
+      sum += c;
+      from += c.x * picked[i].dir;
+    }
+    o.layers[0].x = open / float(pushConst.giRays);
+    bounced       = boundLight(float4(sum.x, from), float4(sum.yz, 1.0, sum.x));
+  }
+  else
+    o.layers[0].x = rayTracedOcclusion(hit, N, radius, fp, pushConst.aoRays);
 
-  RasterOcclusion o = rasterOcclusionNone();
-  o.layers[0].x     = ao;
-  o.layers[0].y     = occlusionDepth(P);
   if(pushConst.shadowRays > 0)
   {
     SceneFrameInfo* fi    = pushConst.frameInfo;
@@ -133,7 +269,7 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
     for(int r = 0; r < REST_RAYS; r++)
     {
       restPick[r] = -1;
-      restU[r]    = (float(r) + interleavedGradientNoise(fp + float2(17.0, 5.0))) / float(REST_RAYS);
+      restU[r]    = (float(r) + rasterNoise(fp, 1).x) / float(REST_RAYS);
     }
 
     for(int k = 0; k < count; k++)
@@ -185,63 +321,264 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
     }
   }
 
-  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-    g_raw[uint3(tid.xy, i)] = o.layers[i];
+  setTexel(g_to, int2(tid.xy), o, bounced);
 }
 
-RasterOcclusion rawTexel(int2 q)
+// How far a texel of the frame before may be from where the surface was and count as its history, by its
+// depth, and how much more by the slant it is seen at: a texel's width of it
+float historyTolerance(float depth, float3 P, float3 N)
 {
-  RasterOcclusion o;
-  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-    o.layers[i] = g_raw[uint3(q, i)];
-  return o;
+  const float texel = 4.0 * abs(pushConst.frameInfo.projInv[1][1]) / pushConst.frameInfo.imageSize.y;
+  const float slant = abs(dot(N, normalize(pushConst.eye - P)));
+  return depth * (0.01 + 1.5 * texel / max(slant, 0.05));
 }
 
-// A 5x5 filter over the texels at the same depth: the traced rays' per-pixel rotations average out
-// into a smooth occlusion, and nothing bleeds across a silhouette (a texel more than 1% of its
-// distance nearer or farther counts for nothing).
+// The frame's rays added to what the surface had. A shadow is held against the rays about it now: where
+// they say otherwise it has moved, and is taken from them. The bounced light, too uneven for that, is held
+// against its own latest frames, over the texels about.
 [shader("compute")]
 [numthreads(WORKGROUP_SIZE, WORKGROUP_SIZE, 1)]
-void blurMain(uint3 tid: SV_DispatchThreadID)
+void accumulateMain(uint3 tid: SV_DispatchThreadID)
 {
-  uint3 size;
-  g_raw.GetDimensions(size.x, size.y, size.z);
-  if(tid.x >= size.x || tid.y >= size.y)
+  if(outside(tid))
     return;
-
-  const RasterOcclusion own = rawTexel(int2(tid.xy));
-  const float           d0  = own.layers[0].y;
-  RasterOcclusion       sum = own;
-  if(d0 > 0.0)
+  const int2            texel = int2(tid.xy);
+  const RasterOcclusion now   = texelOf(g_from, texel);
+  const RasterBounced   nowBounced = bouncedOf(g_from, texel);
+  const float           depth = now.layers[0].y;
+  TexelSurface          s;
+  if(depth <= 0.0 || !texelSurface(texel, s))
   {
-    const int   cluster   = occlusionCluster(int2(tid.xy), d0);
-    const float tolerance = 0.01 * d0;
-    float       wsum      = 0.0;
-    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-      sum.layers[i] = float4(0.0);
-    for(int y = -2; y <= 2; y++)
+    g_normal[tid.xy] = RASTER_GBUFFER_EMPTY;
+    setTexel(g_sum, texel, noSurface(), rasterBouncedNone());
+    return;
+  }
+  g_normal[tid.xy] = packOctNormal(s.N);
+
+  SceneFrameInfo* fi      = pushConst.frameInfo;
+  const int       cluster = occlusionCluster(texel, depth);
+  uint3           size;
+  g_from.GetDimensions(size.x, size.y, size.z);
+
+  // Where it was, and how deep
+  float3 motion = g_motion[uint2(s.pixel)].xyz;
+  if(s.floor_)
+  {
+    const float4 was = mul(float4(s.P, 1.0), fi.prevMVP);
+    const float4 is_ = mul(float4(s.P, 1.0), fi.viewProjMatrix);
+    motion           = float3((was.xy / was.w - is_.xy / is_.w) * 0.5 * fi.imageSize, was.w);
+  }
+  const float2 at        = (s.pixel + fi.jitter + motion.xy - pushConst.oldJitter) * 0.5;
+  const int2   corner    = int2(floor(at));
+  const float2 f         = at - float2(corner);
+  const float  tolerance = historyTolerance(motion.z, s.P, s.N);
+
+  RasterOcclusion old   = noSurface();
+  RasterBounced   oldBounced = rasterBouncedNone();
+  old.layers[0].x       = 0.0;
+  for(int i = 0; i < RASTER_SHADOW_LAYERS; i++)
+    old.layers[i] = float4(0.0);
+  float weight = 0.0;
+  if(pushConst.historyOn != 0)
+  {
+    for(int i = 0; i < 4; i++)
     {
-      for(int x = -2; x <= 2; x++)
+      const int2  o = int2(i & 1, i >> 1);
+      const int2  q = corner + o;
+      const float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+      if(w < 1.0e-3 || any(q < 0) || any(q >= int2(size.xy)))
+        continue;
+      const float d = g_history[uint3(q, 0)].y;
+      if(!(d > 0.0) || abs(d - motion.z) > tolerance || dot(unpackOctNormal(g_oldNormal[uint2(q)]), s.N) < 0.5)
+        continue;
+      const RasterBounced b = bouncedOf(g_history, q);
+      if(!giFinite(b.light) || !giFinite(b.colour))
+        continue;
+      const RasterOcclusion h = occlusionInCluster(texelOf(g_history, q), pushConst.oldClusters, occlusionCluster(q, d), cluster, now);
+      for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+        old.layers[l] += w * h.layers[l];
+      oldBounced.light += w * b.light;
+      oldBounced.colour += w * b.colour;
+      weight += w;
+    }
+  }
+  // (a sliver of a match is none)
+  const bool had = weight > 0.1;
+  float      age   = 0.0;
+  bool       begun = false;
+  if(had)
+  {
+    for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+      old.layers[l] /= weight;
+    oldBounced.light *= pushConst.oldLight / weight;
+    oldBounced.colour *= float4(pushConst.oldLight, pushConst.oldLight, 1.0, pushConst.oldLight) / weight;
+    age = oldBounced.colour.z;
+  }
+  else
+  {
+    old = now;
+    // a surface that has just come in sight begins with the probes' light, as if some frames' worth
+    begun = pushConst.giRays > 0 && probeLight(s, oldBounced);
+  }
+
+  // What the texels about have now: the shadows of the same surface, and the bounced light lately
+  const SeenPlane plane   = seenPlane(s.P, s.N);
+  const int2      oldAt   = int2(round(at));
+  float4          mean[RASTER_SHADOW_LAYERS];
+  float           total   = 0.0;
+  float4          lately  = float4(0.0);  // the light added up; its latest frames' less that; that squared; how many
+  for(int i = 0; i < RASTER_SHADOW_LAYERS; i++)
+    mean[i] = float4(0.0);
+  for(int y = -2; y <= 2; y++)
+  {
+    for(int x = -2; x <= 2; x++)
+    {
+      const int2 q = texel + int2(x, y);
+      if(all(q >= 0) && all(q < int2(size.xy)))
       {
-        const int2 q = int2(tid.xy) + int2(x, y);
-        if(any(q < 0) || any(q >= int2(size.xy)))
-          continue;
-        const float d = g_raw[uint3(q, 0)].y;
-        if(d <= 0.0)
-          continue;
-        const float w = saturate(1.0 - abs(d - d0) / tolerance) * exp(-0.25 * float(x * x + y * y));
-        if(w <= 0.0)
-          continue;
-        const RasterOcclusion o = occlusionInCluster(rawTexel(q), occlusionCluster(q, d), cluster, own);
-        for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-          sum.layers[i] += w * o.layers[i];
-        wsum += w;
+        const float d = g_from[uint3(q, 0)].y;
+        const float w = samePlane(plane, q, d);
+        if(w > 0.0)
+        {
+          RasterOcclusion o = now;
+          for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+            o.layers[l] = g_from[uint3(q, l)];
+          o = occlusionInCluster(o, pushConst.lightClusters, occlusionCluster(q, d), cluster, now);
+          for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+            mean[l] += w * o.layers[l];
+          total += w;
+        }
+      }
+      const int2 p = oldAt + int2(x, y);
+      if(had && all(p >= 0) && all(p < int2(size.xy)) && abs(g_history[uint3(p, 0)].y - motion.z) < 4.0 * tolerance)
+      {
+        const float2 l = float2(g_history[uint3(p, RASTER_LAYER_LIGHT)].x, g_history[uint3(p, RASTER_LAYER_COLOUR)].w);
+        if(giFinite(l.x) && giFinite(l.y))
+        {
+          const float d = l.y - l.x;
+          lately += float4(l.x, d, d * d, 1.0);
+        }
       }
     }
-    for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-      sum.layers[i] /= wsum;
-    sum.layers[0].y = d0;  // the texel's own depth, for the raster's upsample
   }
-  for(int i = 0; i < RASTER_OCCLUSION_LAYERS; i++)
-    g_filtered[uint3(tid.xy, i)] = sum.layers[i];
+
+  const float     frames = min(age + 1.0, float(pushConst.history));
+  const float     rate   = 1.0 / frames;
+  RasterOcclusion o;
+  for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+  {
+    float4 h = old.layers[l];
+    if(had && total > 0.0)
+    {
+      const float4 m     = mean[l] / total;
+      const float4 moved = smoothstep(float4(0.3), float4(0.75), abs(m - h));
+      h                  = lerp(h, m, moved);
+    }
+    o.layers[l] = lerp(h, now.layers[l], rate);
+  }
+  o.layers[0] = float4(lerp(old.layers[0].x, now.layers[0].x, rate), depth, o.layers[0].zw);  // (the occlusion turns with no lamp)
+
+  // The light has changed where its latest frames are off by more than the texels about differ in it, as a
+  // mean of so many may by chance: what has added up then counts for little, and is soon gone
+  float kept = age;
+  if(had && lately.w > 4.0)
+  {
+    const float3 mean_  = lately.xyz / lately.w;
+    const float  chance = sqrt(max(mean_.z - mean_.y * mean_.y, 0.0) / lately.w);
+    const float  most   = max(mean_.x, mean_.x + mean_.y);
+    const float  much   = smoothstep(2.0, 4.0, abs(mean_.y) / (chance + 1.0e-6)) * smoothstep(0.1, 0.3, abs(mean_.y) / max(most, 1.0e-6));
+    kept                = lerp(age, min(age, 4.0), much);
+  }
+  // the probes' light a new texel begins with counts for some frames
+  const float before = had ? kept : (begun ? 4.0 : 0.0);
+  const float share  = 1.0 / min(before + 1.0, float(pushConst.history));
+  setTexel(g_sum, texel, o,
+           boundLight(lerp(oldBounced.light, nowBounced.light, share),
+                      float4(lerp(oldBounced.colour.xy, nowBounced.colour.xy, share),
+                             min((had ? kept : 0.0) + 1.0, float(pushConst.history)),
+                             lerp(oldBounced.colour.w, nowBounced.light.x, max(share, 0.2)))));
+}
+
+// A step of the filter: a 5x5 kernel, its samples `stride` texels apart, over the texels of the same
+// surface. The bounced light is taken over all of them; a shadow over those that differ from the texel's
+// by no more than the few rays it has added up leave uncertain, so its edge stays as sharp as it is.
+[shader("compute")]
+[numthreads(WORKGROUP_SIZE, WORKGROUP_SIZE, 1)]
+void filterMain(uint3 tid: SV_DispatchThreadID)
+{
+  if(outside(tid))
+    return;
+  const int2            texel = int2(tid.xy);
+  const RasterOcclusion own   = texelOf(g_from, texel);
+  const RasterBounced   ownBounced = bouncedOf(g_from, texel);
+  const float           depth = own.layers[0].y;
+  TexelSurface          s;
+  if(depth <= 0.0 || !texelSurface(texel, s))
+  {
+    setTexel(g_to, texel, own, ownBounced);
+    return;
+  }
+  uint3 size;
+  g_from.GetDimensions(size.x, size.y, size.z);
+  const int       cluster = occlusionCluster(texel, depth);
+  const SeenPlane plane   = seenPlane(s.P, s.N);
+  const float     age     = max(ownBounced.colour.z, 1.0);
+
+  // How uncertain a shadow of `lit` still is: the spread of a mean of that many yes and no answers
+  float4 uncertain[RASTER_SHADOW_LAYERS];
+  const float rays = age * float(max(pushConst.shadowRays, 1));
+  for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+  {
+    const float4 lit = (saturate(own.layers[l]) * rays + 0.5) / (rays + 1.0);
+    uncertain[l]     = 1.0 / (2.5 * sqrt(lit * (1.0 - lit) / rays) + 1.0e-3);
+  }
+  uncertain[0].x           = 1.0;  // the occlusion's own
+  const float lightSpread = ownBounced.light.x * (0.5 + 4.0 / sqrt(age)) + 1.0e-6;
+
+  RasterOcclusion sum = noSurface();
+  RasterBounced   sumBounced = rasterBouncedNone();
+  float4          weights[RASTER_SHADOW_LAYERS];
+  float           lightWeight = 0.0;
+  for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+  {
+    sum.layers[l] = float4(0.0);
+    weights[l]    = float4(0.0);
+  }
+  for(int y = -2; y <= 2; y++)
+  {
+    for(int x = -2; x <= 2; x++)
+    {
+      const int2 q = texel + int2(x, y) * pushConst.stride;
+      if(any(q < 0) || any(q >= int2(size.xy)))
+        continue;
+      const float d = g_from[uint3(q, 0)].y;
+      float       w = samePlane(plane, q, d) * exp(-0.35 * float(x * x + y * y));
+      if(w <= 0.0)
+        continue;
+      const float facing = saturate(dot(unpackOctNormal(g_normal[uint2(q)]), s.N));
+      w *= facing * facing * facing * facing;
+      if(w <= 1.0e-4)
+        continue;
+      const RasterOcclusion o = occlusionInCluster(texelOf(g_from, q), pushConst.lightClusters, occlusionCluster(q, d), cluster, own);
+      for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+      {
+        const float4 each = w * exp(-abs(o.layers[l] - own.layers[l]) * uncertain[l]);
+        sum.layers[l] += each * o.layers[l];
+        weights[l] += each;
+      }
+      const RasterBounced b    = bouncedOf(g_from, q);
+      const float         each = w * exp(-abs(b.light.x - ownBounced.light.x) / lightSpread);
+      sumBounced.light += each * b.light;
+      sumBounced.colour += each * b.colour;
+      lightWeight += each;
+    }
+  }
+  for(int l = 0; l < RASTER_SHADOW_LAYERS; l++)
+    sum.layers[l] /= max(weights[l], float4(1.0e-6));
+  sumBounced.light /= max(lightWeight, 1.0e-6);
+  sumBounced.colour /= max(lightWeight, 1.0e-6);
+  // the texel's own: its depth, for the raster's upsample, and for how long it has added up
+  sum.layers[0]     = float4(sum.layers[0].x, depth, sum.layers[0].zw);
+  sumBounced.colour = float4(sumBounced.colour.xy, ownBounced.colour.z, sumBounced.colour.w);
+  setTexel(g_to, texel, sum, sumBounced);
 }

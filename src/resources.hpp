@@ -562,6 +562,8 @@ struct Resources
       t.exposure *= exposureAdapt;
     return t;
   }
+  // SceneFrameInfo::rasterLightScale: mid grey at some ten, far from either end of a half float
+  float rasterLightScale() const { return std::clamp(64.0F * shownTonemapper().exposure, 1e-12F, 1e12F); }
   float exposureAdapt{1.0F};  // the factor the exposure adapting to the view puts on the host's (1: none)
   std::shared_ptr<nvutils::CameraManipulator> cameraManip;         // Camera manipulator (owned by GltfRenderer)
   std::filesystem::path                       headlessOutputPath;  // --output: override for headless image save path

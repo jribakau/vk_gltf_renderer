@@ -23,13 +23,17 @@ public:
   void deinit(Resources& resources);
 
   // Fill the lists for the frame in Resources::bFrameInfo, which must be written and visible to compute.
-  // They are ready for compute and fragment shaders after it.
+  // They are ready for compute and fragment shaders after it. What they were goes to oldTable() first.
   void cmdBuild(VkCommandBuffer cmd, Resources& resources, nvvk::ProfilerGpuTimer* profiler);
 
   uint32_t* table() const { return reinterpret_cast<uint32_t*>(m_table.address); }
 
+  // The lists before the last cmdBuild, for what is kept from one frame to the next by a light's place in them
+  uint32_t* oldTable() const { return reinterpret_cast<uint32_t*>(m_oldTable.address); }
+
 private:
   nvvk::Buffer     m_table;
+  nvvk::Buffer     m_oldTable;
   VkPipelineLayout m_pipelineLayout{};
   VkPipeline       m_pipeline{};
 };

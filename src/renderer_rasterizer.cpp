@@ -140,6 +140,15 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help            = "Rasterizer: rays per pixel for the traced ambient occlusion of the environment light (0: none)",
                  .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
                 &m_aoRays, Persist::eNo, 0, 16);
+  settings->add({.name            = "rasterBounceRays",
+                 .help            = "Rasterizer: rays per texel that gather the light bounced off the surfaces about (0: none, "
+                                    "and what the probes hold lights every pixel). Unfinished: may turn the picture green",
+                 .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
+                &m_bounceRays, Persist::eNo, 0, 16);
+  settings->add({.name            = "rasterHistory",
+                 .help            = "Rasterizer: the most frames the traced shadows, occlusion and bounced light are averaged over",
+                 .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
+                &m_occHistoryFrames, Persist::eNo, 1, 255);
   m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",
@@ -691,6 +700,7 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
   // barrier to avoid a WRITE_AFTER_WRITE. The common case (matching extent, no DLSS) skips the writes and barrier.
   const VkExtent2D gbufSize       = resources.gBuffers.getSize();
   const bool       patchImageSize = targets.extent.width != gbufSize.width || targets.extent.height != gbufSize.height;
+  m_frameJitter                   = {};
 
   if(patchImageSize || dlssActive)
   {
@@ -711,6 +721,7 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
     if(dlssActive)  // Dlss owns the Halton jitter + frame-index counter.
     {
       const glm::vec2 jitterPx = m_dlss->beginFrame().jitter;
+      m_frameJitter            = jitterPx;
       vkCmdUpdateBuffer(cmd, resources.bFrameInfo.buffer, offsetof(shaderio::SceneFrameInfo, jitter), sizeof(glm::vec2), &jitterPx);
     }
 #endif
@@ -744,12 +755,13 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
   // The depth prepass and, when there are rays to trace, the occlusion pass. The G-buffer and the
   // pass's images follow the render extent; a remade filtered image is a new view for set 3.
   const bool prepass   = resources.gpuView().hasContent();
-  const bool occlusion = prepass && tlas != VK_NULL_HANDLE && (m_pushConst.aoRays > 0 || m_pushConst.rtShadowRays > 0);
+  const bool occlusion = prepass && tlas != VK_NULL_HANDLE && (m_pushConst.aoRays > 0 || m_pushConst.rtShadowRays > 0 || m_bounceRays > 0);
   if(prepass)
     ensureOcclusionImages(cmd, resources, targets.extent);
   m_pushConst.occlusionReady = occlusion ? 1 : 0;
+  m_pushConst.bouncedFrames  = occlusion && m_bounceRays > 0 ? m_occHistoryFrames : 0;
   m_pushConst.prepassDepth   = prepass ? 1 : 0;
-  const VkImageView occlusionView = occlusion ? m_occFiltered.descriptor.imageView : VK_NULL_HANDLE;
+  const VkImageView occlusionView = occlusion ? m_occWork[0].descriptor.imageView : VK_NULL_HANDLE;
   if(occlusionView != m_recordedOcclusionView)
   {
     freeRecordCommandBuffer(resources);
@@ -1034,6 +1046,9 @@ bool Rasterizer::compileShader(Resources& resources, bool fromFile)
       .pPushConstantRanges    = &pushConstantRange,
   };
 
+  if(fromFile)
+    createOcclusionPipelines(resources, true);
+
   // On a compile error we fall through to the embedded SPIR-V below -- the shader handles are
   // destroyed and recreated either way, so the previous shader does not survive the failure.
   bool compiledFromFile = false;
@@ -1184,14 +1199,13 @@ static void cmdSetCommonRasterState(VkCommandBuffer              cmd,
 }
 
 //--------------------------------------------------------------------------------------------------
-// The occlusion pass's two compute pipelines (raster_occlusion.slang): set 0 is the scene's, for the
+// The occlusion pass's three compute pipelines (raster_occlusion.slang): set 0 is the scene's, for the
 // textures the opacity test reads; set 1 a push descriptor with the TLAS and the pass's images.
 void Rasterizer::initOcclusion(Resources& resources)
 {
   m_occBindings.addBinding(shaderio::eRasterOccTlas, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT);
-  m_occBindings.addBinding(shaderio::eRasterOccGbuffer, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
-  m_occBindings.addBinding(shaderio::eRasterOccRaw, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
-  m_occBindings.addBinding(shaderio::eRasterOccFiltered, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+  for(int image = shaderio::eRasterOccGbuffer; image <= shaderio::eRasterOccTo; image++)
+    m_occBindings.addBinding(uint32_t(image), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT);
   NVVK_CHECK(m_occBindings.createDescriptorSetLayout(m_device, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, &m_occDescLayout));
   NVVK_DBG_NAME(m_occDescLayout);
 
@@ -1208,11 +1222,31 @@ void Rasterizer::initOcclusion(Resources& resources)
   };
   NVVK_CHECK(vkCreatePipelineLayout(m_device, &plCreateInfo, nullptr, &m_occLayout));
   NVVK_DBG_NAME(m_occLayout);
+  createOcclusionPipelines(resources, false);
+}
 
+// ... with the shader built in, or (`fromFile`) as its source is now, where that compiles
+void Rasterizer::createOcclusionPipelines(Resources& resources, bool fromFile)
+{
   VkShaderModuleCreateInfo shaderInfo{.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                       .codeSize = uint32_t(raster_occlusion_slang_sizeInBytes),
                                       .pCode    = raster_occlusion_slang};
+  if(fromFile)
+  {
+    resources.slangCompiler.clearMacros();
+    nvvkgltf::applyRasterShaderMacros(resources.slangCompiler);
+    if(resources.slangCompiler.compileFile("raster_occlusion.slang"))
+    {
+      shaderInfo.codeSize = resources.slangCompiler.getSpirvSize();
+      shaderInfo.pCode    = resources.slangCompiler.getSpirv();
+    }
+    else
+    {
+      LOGW("Error compiling raster_occlusion.slang\n");
+    }
+  }
   const auto create = [&](const char* entry, VkPipeline* out) {
+    vkDestroyPipeline(m_device, *out, nullptr);
     VkComputePipelineCreateInfo compInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     compInfo.stage       = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     compInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1223,34 +1257,43 @@ void Rasterizer::initOcclusion(Resources& resources)
   };
   create("traceMain", &m_occTracePipeline);
   NVVK_DBG_NAME(m_occTracePipeline);
-  create("blurMain", &m_occBlurPipeline);
-  NVVK_DBG_NAME(m_occBlurPipeline);
+  create("accumulateMain", &m_occAccumulatePipeline);
+  NVVK_DBG_NAME(m_occAccumulatePipeline);
+  create("filterMain", &m_occFilterPipeline);
+  NVVK_DBG_NAME(m_occFilterPipeline);
+}
+
+std::vector<nvvk::Image*> Rasterizer::occlusionImages()
+{
+  return {&m_occGbuffer, &m_occMotion, &m_occSum[0], &m_occSum[1], &m_occNormal[0], &m_occNormal[1], &m_occWork[0], &m_occWork[1]};
 }
 
 void Rasterizer::deinitOcclusion(Resources& resources)
 {
-  for(nvvk::Image* image : {&m_occGbuffer, &m_occRaw, &m_occFiltered})
+  for(nvvk::Image* image : occlusionImages())
     if(image->image != VK_NULL_HANDLE)
       resources.allocator.destroyImage(*image);
   m_occExtent = {};
-  vkDestroyPipeline(m_device, m_occTracePipeline, nullptr);
-  vkDestroyPipeline(m_device, m_occBlurPipeline, nullptr);
+  m_occFrame  = 0;
+  for(VkPipeline* pipeline : {&m_occTracePipeline, &m_occAccumulatePipeline, &m_occFilterPipeline})
+  {
+    vkDestroyPipeline(m_device, *pipeline, nullptr);
+    *pipeline = {};
+  }
   vkDestroyPipelineLayout(m_device, m_occLayout, nullptr);
   vkDestroyDescriptorSetLayout(m_device, m_occDescLayout, nullptr);
-  m_occTracePipeline = {};
-  m_occBlurPipeline  = {};
-  m_occLayout        = {};
-  m_occDescLayout    = {};
+  m_occLayout     = {};
+  m_occDescLayout = {};
   m_occBindings.clear();
 }
 
-// The G-buffer at the render extent and the pass's two half-size images, (re)made when the extent
+// The G-buffer at the render extent and the pass's half-size images, (re)made when the extent
 // changes. The old ones go once the frames in flight that use them are done.
 void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent)
 {
   if(extent.width == m_occExtent.width && extent.height == m_occExtent.height && m_occGbuffer.image != VK_NULL_HANDLE)
     return;
-  for(nvvk::Image* image : {&m_occGbuffer, &m_occRaw, &m_occFiltered})
+  for(nvvk::Image* image : occlusionImages())
   {
     if(image->image == VK_NULL_HANDLE)
       continue;
@@ -1287,10 +1330,18 @@ void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources
   const VkExtent2D half{(extent.width + 1) / 2, (extent.height + 1) / 2};
   make(m_occGbuffer, VK_FORMAT_R32G32B32A32_UINT, extent, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
   NVVK_DBG_NAME(m_occGbuffer.image);
-  make(m_occRaw, VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-  NVVK_DBG_NAME(m_occRaw.image);
-  make(m_occFiltered, VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-  NVVK_DBG_NAME(m_occFiltered.image);
+  make(m_occMotion, VK_FORMAT_R16G16B16A16_SFLOAT, extent, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+  NVVK_DBG_NAME(m_occMotion.image);
+  for(int i = 0; i < 2; i++)
+  {
+    make(m_occSum[i], VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT);
+    NVVK_DBG_NAME(m_occSum[i].image);
+    make(m_occNormal[i], VK_FORMAT_R32_UINT, half, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+    NVVK_DBG_NAME(m_occNormal[i].image);
+    make(m_occWork[i], VK_FORMAT_R16G16B16A16_SFLOAT, half, RASTER_OCCLUSION_LAYERS, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    NVVK_DBG_NAME(m_occWork[i].image);
+  }
+  m_occFrame  = 0;  // nothing has added up in these
   m_occExtent = extent;
 }
 
@@ -1306,13 +1357,18 @@ void Rasterizer::renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExte
   nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
-  VkRenderingAttachmentInfo gbuffer  = DEFAULT_VkRenderingAttachmentInfo;
-  gbuffer.imageView                  = m_occGbuffer.descriptor.imageView;
-  gbuffer.imageLayout                = VK_IMAGE_LAYOUT_GENERAL;
-  gbuffer.loadOp                     = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  gbuffer.storeOp                    = VK_ATTACHMENT_STORE_OP_STORE;
-  gbuffer.clearValue                 = {};
-  gbuffer.clearValue.color.uint32[3] = 0xFFFFFFFFu;  // RASTER_GBUFFER_EMPTY
+  std::array<VkRenderingAttachmentInfo, 2> gbuffer;
+  gbuffer.fill(DEFAULT_VkRenderingAttachmentInfo);
+  for(VkRenderingAttachmentInfo& attachment : gbuffer)
+  {
+    attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    attachment.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue  = {};
+  }
+  gbuffer[0].imageView                  = m_occGbuffer.descriptor.imageView;
+  gbuffer[0].clearValue.color.uint32[3] = 0xFFFFFFFFu;  // RASTER_GBUFFER_EMPTY
+  gbuffer[1].imageView                  = m_occMotion.descriptor.imageView;
 
   VkRenderingAttachmentInfo depth = DEFAULT_VkRenderingAttachmentInfo;
   depth.imageView                 = depthView;
@@ -1322,8 +1378,8 @@ void Rasterizer::renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExte
 
   VkRenderingInfo renderingInfo      = DEFAULT_VkRenderingInfo;
   renderingInfo.renderArea           = DEFAULT_VkRect2D(extent);
-  renderingInfo.colorAttachmentCount = 1;
-  renderingInfo.pColorAttachments    = &gbuffer;
+  renderingInfo.colorAttachmentCount = uint32_t(gbuffer.size());
+  renderingInfo.pColorAttachments    = gbuffer.data();
   renderingInfo.pDepthAttachment     = &depth;
   vkCmdBeginRendering(cmd, &renderingInfo);
 
@@ -1347,47 +1403,70 @@ void Rasterizer::renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExte
 }
 
 //--------------------------------------------------------------------------------------------------
-// Trace the occlusion and the shadows once per half-size texel, then filter them for the main pass.
+// Trace the shadows, the bounced light and the occlusion, a few rays a half-size texel; add them to the
+// frames before; and filter the sum for the main pass, first between neighbours, then over a wider ring.
 void Rasterizer::traceOcclusion(VkCommandBuffer cmd, Resources& resources)
 {
   auto section = m_profiler->cmdFrameSection(cmd, "Raster Occlusion");
 
-  // the previous frame's main pass read the filtered image
+  // the previous frame's main pass read the filtered image, and its passes the rest
   nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
-  const VkDescriptorImageInfo gbuffer{.imageView = m_occGbuffer.descriptor.imageView, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorImageInfo raw{.imageView = m_occRaw.descriptor.imageView, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  const VkDescriptorImageInfo filtered{.imageView = m_occFiltered.descriptor.imageView, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-  nvvk::WriteSetContainer     writes;
-  writes.append(m_occBindings.getWriteSet(shaderio::eRasterOccTlas), resources.gpuView().tlas());
-  writes.append(m_occBindings.getWriteSet(shaderio::eRasterOccGbuffer), gbuffer);
-  writes.append(m_occBindings.getWriteSet(shaderio::eRasterOccRaw), raw);
-  writes.append(m_occBindings.getWriteSet(shaderio::eRasterOccFiltered), filtered);
-  vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occLayout, 1, uint32_t(writes.size()), writes.data());
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occLayout, 0, 1, &resources.descriptorSet, 0, nullptr);
 
   shaderio::RasterOcclusionPushConstant push{};
   push.frameInfo     = (shaderio::SceneFrameInfo*)resources.bFrameInfo.address;
   push.gltfScene     = (shaderio::GltfScene*)resources.gpuView().sceneDesc();
   push.lightClusters = m_lightClusters.table();
+  push.oldClusters   = m_lightClusters.oldTable();
+  push.probes        = m_pushConst.giProbes;
+  push.eye           = glm::vec3(glm::inverse(resources.cameraManip->getViewMatrix())[3]);
   push.aoRays        = m_pushConst.aoRays;
   push.shadowRays    = m_pushConst.rtShadowRays;
+  push.giRays        = m_bounceRays;
   push.groundOn      = resources.settings.useInfinitePlane ? 1 : 0;
-  vkCmdPushConstants(cmd, m_occLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+  // (the motion is to the frame drawn before this one: with another path's in between there is none)
+  push.historyOn = m_occFrame != 0 && m_occFrame + 1 == resources.drawnFrameCount ? 1 : 0;
+  push.oldJitter = m_occJitter;
+  push.oldLight  = resources.rasterLightScale() / m_occLight;
+  push.history   = m_occHistoryFrames;
 
   const VkExtent2D half{(m_occExtent.width + 1) / 2, (m_occExtent.height + 1) / 2};
   const VkExtent2D groups = nvvk::getGroupCounts(half, WORKGROUP_SIZE);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occTracePipeline);
-  vkCmdDispatch(cmd, groups.width, groups.height, 1);
+  const auto       step   = [&](const char* name, VkPipeline pipeline, const nvvk::Image& from, const nvvk::Image& to, int stride) {
+    auto                                         stepSection = m_profiler->cmdFrameSection(cmd, name);
+    const std::array<const nvvk::Image*, 8>      images{&m_occGbuffer, &m_occMotion, &m_occSum[1 - m_occTurn], &m_occNormal[1 - m_occTurn],
+                                                   &m_occSum[m_occTurn], &m_occNormal[m_occTurn], &from, &to};
+    std::array<VkDescriptorImageInfo, images.size()> infos;
+    nvvk::WriteSetContainer                      writes;
+    writes.append(m_occBindings.getWriteSet(shaderio::eRasterOccTlas), resources.gpuView().tlas());
+    for(size_t i = 0; i < images.size(); i++)  // (in the order of RasterOcclusionBindings)
+    {
+      infos[i] = {.imageView = images[i]->descriptor.imageView, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+      writes.append(m_occBindings.getWriteSet(uint32_t(shaderio::eRasterOccGbuffer + i)), infos[i]);
+    }
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occLayout, 1, uint32_t(writes.size()), writes.data());
+    push.stride = stride;
+    vkCmdPushConstants(cmd, m_occLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdDispatch(cmd, groups.width, groups.height, 1);
+    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                           VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                           VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  };
+  const nvvk::Image& sum = m_occSum[m_occTurn];
+  step("Trace", m_occTracePipeline, m_occWork[1], m_occWork[0], 1);
+  step("Accumulate", m_occAccumulatePipeline, m_occWork[0], m_occWork[1], 1);
+  step("Filter", m_occFilterPipeline, sum, m_occWork[1], 1);
+  step("Filter wide", m_occFilterPipeline, m_occWork[1], m_occWork[0], 3);
 
-  nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_occBlurPipeline);
-  vkCmdDispatch(cmd, groups.width, groups.height, 1);
-
-  nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  m_occTurn   = 1 - m_occTurn;
+  m_occFrame  = resources.drawnFrameCount;
+  m_occJitter = m_frameJitter;
+  m_occLight  = resources.rasterLightScale();
 }
 
 void Rasterizer::renderOpaqueOnly(VkCommandBuffer cmd, Resources& resources, VkExtent2D renderExtent)
@@ -1403,7 +1482,7 @@ void Rasterizer::renderOpaqueOnly(VkCommandBuffer cmd, Resources& resources, VkE
   vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(shaderio::RasterPushConstant), &m_pushConst);
 
   cmdSetCommonRasterState(cmd, m_dynamicPipeline, resources, renderExtent, m_graphicPipelineLayout, m_vertexShader,
-                          m_fragmentShader, m_shadowDescPack.getSet(0), m_tlasBindings, m_pushConst.occlusionReady != 0 ? m_occFiltered.descriptor.imageView : VK_NULL_HANDLE);
+                          m_fragmentShader, m_shadowDescPack.getSet(0), m_tlasBindings, m_pushConst.occlusionReady != 0 ? m_occWork[0].descriptor.imageView : VK_NULL_HANDLE);
 
   // The prepass's depth is final for these buckets (cutouts tested there): EQUAL, unwritten, so the
   // early depth test rejects every hidden fragment before it shades
@@ -1516,7 +1595,7 @@ void Rasterizer::renderBlendOnly(VkCommandBuffer cmd, Resources& resources, VkEx
   // No profiler section here: see comment in renderOpaqueOnly() -- this is also called from
   // a secondary command buffer recorded once and replayed every frame.
   cmdSetCommonRasterState(cmd, m_dynamicPipeline, resources, renderExtent, m_graphicPipelineLayout, m_vertexShader,
-                          m_fragmentShader, m_shadowDescPack.getSet(0), m_tlasBindings, m_pushConst.occlusionReady != 0 ? m_occFiltered.descriptor.imageView : VK_NULL_HANDLE);
+                          m_fragmentShader, m_shadowDescPack.getSet(0), m_tlasBindings, m_pushConst.occlusionReady != 0 ? m_occWork[0].descriptor.imageView : VK_NULL_HANDLE);
 
   VkBool32 blendEnable  = VK_TRUE;
   VkBool32 blendDisable = VK_FALSE;
@@ -1901,6 +1980,7 @@ void Rasterizer::onSceneInvalidated(Resources& resources)
 {
   freeRecordCommandBuffer(resources);
   m_giProbes.clear();  // they hold the outgoing scene's light
+  m_occFrame                = 0;
   m_texturesCame            = false;
   m_sortedBlendNodes.clear();
   m_lastViewMatrix          = glm::mat4(0.f);

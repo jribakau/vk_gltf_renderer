@@ -2,8 +2,10 @@
 #define RASTER_IBL_H
 
 // The light about a surface that no single lamp sends it, as the rasterizer shades with it: nvshaders'
-// evalKhronosIBL, with the probes' bounced light (gi_probes.h.slang) in the environment's place where the
-// frame has them. The materials' lobes and how they layer are evalKhronosIBL's own.
+// evalKhronosIBL, with the scene's bounced light in the environment's place where the frame has it: what
+// the occlusion pass gathered at the pixel for the matt lobe, and the probes' (gi_probes.h.slang) for the
+// others and wherever that pass has nothing. The materials' lobes and how they layer are evalKhronosIBL's
+// own. The including shader includes raster_rays.h.slang too.
 
 #include "nvshaders/pbr_ibl_eval.h.slang"
 #include "gi_probes.h.slang"
@@ -16,12 +18,17 @@ struct RasterIbl
   Sampler2D   sheenLut;
   float4      envRotation;
   float       envIntensity;  // 0: no environment
-  bool        probes;        // `about` holds the probes' light here
-  GiAround    about;
+  bool            probes;  // `about` holds the probes' light here
+  GiAround        about;
+  bool            gathered;  // `here` holds what the occlusion pass gathered, on a surface of normal `faceN`
+  RasterBounced   here;
+  float3          faceN;
 
   // The light arriving about `n`, over pi
   float3 diffuse(float3 n)
   {
+    if(gathered && dot(n, faceN) > 0.0)
+      return gatheredLight(here, faceN, n);
     const float3 sky = getIBLDiffuse(diffuseEnv, n, envRotation, envIntensity);
     return probes ? lerp(giIrradiance(about.light, n), sky, about.outside) : sky;
   }
@@ -46,7 +53,7 @@ float3 evalRasterIBL(PbrMaterial mat,
                      float3      diffuseOcclusion,
                      float       specularOcclusion)
 {
-  if(!ibl.probes)
+  if(!ibl.probes && !ibl.gathered)
     return evalKhronosIBL(mat, V, ibl.diffuseEnv, ibl.glossyEnv, ibl.ggxLut, ibl.sheenLut, ibl.envRotation, ibl.envIntensity,
                           dttThickness, transmissionRadiance, haveTransmissionSample, diffuseOcclusion, specularOcclusion);
 
