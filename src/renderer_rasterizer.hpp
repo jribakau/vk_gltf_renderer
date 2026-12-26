@@ -197,10 +197,7 @@ private:
   VkDescriptorSetLayout      m_tlasLayout{};
   int                        m_rtShadowRays = 4;  // rasterShadowRays: rays per light, 0 none
   int                        m_aoRays       = 4;  // rasterAoRays: ambient occlusion rays per texel, 0 none
-  // rasterBounceRays: rays per texel for the bounced light, 0 none. TODO: off until its history is sound. Now
-  // and then accumulateMain (raster_occlusion.slang) reads the occlusion and depth of the frame before where it
-  // asks for the light's colour, and the picture goes green (driver 621.47, not with a still history).
-  int                        m_bounceRays   = 0;
+  int                        m_bounceRays   = 1;  // rasterBounceRays: rays per texel for the bounced light, 0 none
   bool                       m_glow         = true;  // rasterGlow: emitters are lights of their own (glow_lights.h.slang)
   int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};

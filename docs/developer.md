@@ -1313,16 +1313,18 @@ a ray meets is lit by the scene's lights and by the probes themselves, so each r
 probe is stored, blended and looked up, and how a wall between it and a surface is told, is in
 [`shaders/gi_probes.h.slang`](../shaders/gi_probes.h.slang).
 
-The probes are coarse, so where the occlusion pass has a pixel it can gather the matt share of the light there
-itself (`rasterBounceRays`, added up over `rasterHistory` frames). **This is off**, as its history now and then
-picks up another layer of the pass's image (see `Rasterizer::m_bounceRays`). When on, its rays end at the probes, which bring the
+The probes are coarse, so where the occlusion pass has a pixel it gathers the matt share of the light there
+itself (`rasterBounceRays`, added up over `rasterHistory` frames). Its rays end at the probes, which bring the
 later bounces, start off a surface that has just come into view, and light what the pass does not cover:
-blended surfaces, hair, and what a surface reflects. Both send their rays with
+blended surfaces, hair, and what a surface reflects. It also lights what is beyond the widest grid, where a
+ray's own hit is all there is, so what only later bounces reach out there stays too dark. Both send their rays with
 [`shaders/gi_rays.h.slang`](../shaders/gi_rays.h.slang).
 
 - **What is small and bright is picked, not left for a ray to meet by chance**: the emissive surfaces, through
   the path tracer's light tree, and the bright spot a lamp throws on what is close to it. Rays that meet
   either by chance leave it out, so nothing counts twice.
+- **What a ray meets counts as matt**, with the gloss on it added to its colour: it sends as much light on as it
+  should, but to all sides alike.
 - **What an emitter sends a surface straight is not in it** while the emitters are among the frame's lights
   (`SceneFrameInfo::rasterGlow`): the probes have then what the surfaces it lights send on, and beyond a box's
   reach as such a light the box itself, handed over bit by bit (`glowShare`) so that no light is lost. Without

@@ -142,7 +142,7 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                 &m_aoRays, Persist::eNo, 0, 16);
   settings->add({.name            = "rasterBounceRays",
                  .help            = "Rasterizer: rays per texel that gather the light bounced off the surfaces about (0: none, "
-                                    "and what the probes hold lights every pixel). Unfinished: may turn the picture green",
+                                    "and what the probes hold lights every pixel)",
                  .callbackSuccess = [invalidateRecordedCmd](const nvutils::ParameterBase* const) { invalidateRecordedCmd(); }},
                 &m_bounceRays, Persist::eNo, 0, 16);
   settings->add({.name            = "rasterHistory",
