@@ -166,8 +166,8 @@ float eyeOpen(HitState hit, float3 r)
 
 // How much of the light about it a strand has among the others, on the outside of her hair and deep in it: they stand
 // before most of the sky, closer than the occlusion's rays can tell (by the path tracer's pictures)
-static const float HAIR_OPEN = 0.3;
-static const float HAIR_DEEP = 0.05;
+static const float HAIR_OPEN = 0.65;
+static const float HAIR_DEEP = 0.2;
 
 // What a lamp of `lux` along `L` does to a strand. The ribbon stands for a round fibre, and where across it the
 // pixel is, is where across the fibre. (The fibre's terms have the cosine in them.)
