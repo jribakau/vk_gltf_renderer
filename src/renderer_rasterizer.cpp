@@ -727,6 +727,7 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
   const VkExtent2D gbufSize       = resources.gBuffers.getSize();
   const bool       patchImageSize = targets.extent.width != gbufSize.width || targets.extent.height != gbufSize.height;
   m_frameJitter                   = {};
+  m_frameExtent                   = {float(targets.extent.width), float(targets.extent.height)};
 
   if(patchImageSize || dlssActive)
   {

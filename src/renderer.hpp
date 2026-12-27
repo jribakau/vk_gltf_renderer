@@ -61,6 +61,7 @@
 #include "bloom.hpp"
 #include "hair_blur.hpp"
 #include "lens.hpp"
+#include "puffs.hpp"
 #include "rain.hpp"
 #include "sample_map.hpp"
 #include "local_exposure.hpp"
@@ -406,7 +407,7 @@ public:
   uint64_t drawnFrameCount() const { return m_resources.drawnFrameCount; }
   // That count and the changes of what the hover outlines: what the presenter shows anew, since an
   // outline changes the image without a frame drawn.
-  uint64_t shownVersion() const { return m_resources.drawnFrameCount + m_hover.version + m_rain.version(); }
+  uint64_t shownVersion() const { return m_resources.drawnFrameCount + m_hover.version + m_rain.version() + m_puffs.version(); }
   // The frame's profile as a JSON object for the viewport's stats (the frame stream's /stats):
   // `sections`, the profiler's frame sections in the order they ran (name, nesting level, CPU and
   // GPU ms averaged over its recent frames), and the device-local memory in use and its budget, in
@@ -453,6 +454,8 @@ public:
   // feeds the store, the renderer keeps it resident and draws it, with no CPU glTF scene beside it.
   // The store lives for the session, so its handles stay unique. Application thread only.
   rs::RetainedScene& hostScene() override;
+  // Smoke, dust and sparks in the air: the host says each frame what there is
+  Puffs& puffs() { return m_puffs; }
   // How many of its textures are still being decoded; magenta stands in for each (0 before the first sync)
   size_t texturesLeft() const;
   bool               feedsHostScene() const override { return m_resources.hostFed; }
@@ -755,6 +758,7 @@ private:
   float         m_rainRingTime = 0.0f;  // the rain's clock when the accumulation began: its rings' moment
   Rain          m_rain;           // The drops falling in the air, drawn over the image the tone mapper takes, before the lens
   HairBlur      m_hairBlur;       // The rasterizer's hair softened on the image DLSS made, before all of these
+  Puffs         m_puffs;          // Smoke, dust, chips and sparks, drawn over it after the rain
   Lens          m_lens;           // A cheap wide lens's distortion and fringing on the image the tone mapper takes, before the bloom
   Bloom         m_bloom;          // The glow and the star on the image the tone mapper takes
   LocalExposure m_localExposure;  // Shadows lifted and highlights held, region by region, after the bloom

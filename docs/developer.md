@@ -225,6 +225,7 @@ src/
 ├── exposure_adapt.hpp          # The exposure adapting to the view: its meter's reading, curve and easing, a camera's
 │                               #   and play mode's eye's (unit-tested)
 ├── exposure_adapt_vk.cpp/hpp   # Its frame part: the tone mapper's histogram read back, the factor on the exposure
+├── puffs.cpp/hpp               # Smoke, dust, chips and sparks the host says are in the air, drawn over the same after the rain
 ├── rain.cpp/hpp                # Rain in the air: drops culled, lit and drawn as streaks over the tone mapper's input
 ├── rain_cells.hpp              # The rain's cells a frame draws (plain C++, tested)
 ├── sample_map.cpp/hpp          # Display › Samples: each pixel of a still by the samples it took, in place of the tone mapper
@@ -290,6 +291,8 @@ shaders/
 ├── hair_blur.slang             # The hair blur: a pixel of hair mixed with those round it
 ├── hair_blur_io.h.slang        # Its bindings and push constant
 ├── lens.slang                  # The lens pass: the rendered image bent and its colours split toward the corners
+├── puffs.slang                 # Smoke, dust, chips and sparks: the light on each, then the sprites
+├── puffs_io.h.slang            # Its sprite, frame and bindings
 ├── rain.slang                  # The rain pass: its light table, the drops culled and drawn
 ├── rain_shelter.slang          # The rain's shelter map: the first surface a drop meets, traced along the slant
 ├── rain.h.slang                # The rain's physics (sizes, speeds, cells), C++ too

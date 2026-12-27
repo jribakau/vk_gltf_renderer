@@ -322,6 +322,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   // Create resources
   createDescriptorSets();
   m_rain.init(m_resources);  // its pipeline layout has the scene's set 0
+  m_puffs.init(m_resources);  // ... and so has theirs
   createHDR("");  // Dummy HDR
   createResourceBuffers();
 
@@ -394,6 +395,7 @@ void GltfRenderer::onResize(VkCommandBuffer cmd, const VkExtent2D& size)
   m_hdrOutput.onResize(cmd, size);
   m_rain.onResize(cmd, size);
   m_hairBlur.onResize(cmd, size);
+  m_puffs.onResize(cmd, size);
   m_lens.onResize(cmd, size);
   m_bloom.onResize(cmd, size);
   m_localExposure.onResize(cmd, size);
@@ -1017,7 +1019,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
   m_frameBytesPerPixel.store((m_resources.settings.renderSystem == RenderingMode::ePathtracer ?
                                   kPathTracerBytesPerPixel + (m_pathTracer.isDlssEnabled() ? kDlssBytesPerPixel : 0) :
                                   kRasterBytesPerPixel)
-                              + (m_hdrOutput.active() ? HdrOutput::kBytesPerPixel : 0) + (m_lens.active() ? Lens::kBytesPerPixel : 0) + (m_rain.active() ? Lens::kBytesPerPixel : 0) + (m_bloom.active() ? Bloom::kBytesPerPixel : 0)
+                              + (m_hdrOutput.active() ? HdrOutput::kBytesPerPixel : 0) + (m_lens.active() ? Lens::kBytesPerPixel : 0) + (m_rain.active() ? Lens::kBytesPerPixel : 0) + (m_puffs.active() ? Lens::kBytesPerPixel : 0) + (m_bloom.active() ? Bloom::kBytesPerPixel : 0)
                               + (m_localExposure.active() ? LocalExposure::kBytesPerPixel : 0)
                               + (m_hairBlur.active() && m_resources.settings.renderSystem == RenderingMode::eRasterizer ? HairBlur::kBytesPerPixel : 0));
   {
@@ -1701,6 +1703,20 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
                                         .depthExtent = m_pathTracer.depthExtent(gbufSize)},
                                        m_profilerGpuTimer);
   }
+  // ... and the smoke, the dust and the sparks (Puffs)
+  if(picture && m_puffs.active())
+  {
+    auto       puffsSection = m_profilerGpuTimer.cmdFrameSection(cmd, "Puffs");
+    const bool traced       = m_resources.settings.renderSystem == RenderingMode::ePathtracer;
+    inputBuffer             = m_puffs.cmdApply(cmd, m_resources, inputBuffer, gbufSize,
+                                               {.view         = m_cameraManip->getViewMatrix(),
+                                                .proj         = m_cameraManip->getPerspectiveMatrix(),
+                                                .depthExtent  = traced ? m_pathTracer.depthExtent(gbufSize) : gbufSize,
+                                                .jitter       = traced ? glm::vec2(0.0F) : m_rasterizer.drawnJitter(),
+                                                .jitterExtent = traced ? glm::vec2(1.0F) : m_rasterizer.drawnExtent(),
+                                                .scale        = traced ? m_resources.settings.ptOutputScale : 1.0F,
+                                                .probes       = traced ? nullptr : m_rasterizer.probeTable()});
+  }
   const VkDescriptorImageInfo unbloomed = inputBuffer;
   // the view metered for the exposure adapting to it: the light, before the lens and what follows
   if(picture && m_exposureAdapt.on())
@@ -2224,6 +2240,7 @@ void GltfRenderer::destroyResources()
   m_silhouette.deinit(m_resources);
   m_hdrOutput.deinit(m_resources);
   m_rain.deinit(m_resources);
+  m_puffs.deinit();
   m_lens.deinit(m_resources);
   m_hairBlur.deinit(m_resources);
   m_bloom.deinit(m_resources);

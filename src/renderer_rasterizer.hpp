@@ -53,6 +53,12 @@ public:
   void onRender(VkCommandBuffer cmd, Resources& resources) override;
   void onSceneInvalidated(Resources& resources) override;
 
+  // What the last frame was drawn with: how far beside the pixels' middles, in pixels, of how many, and the
+  // probes' table (null: none)
+  glm::vec2 drawnJitter() const { return m_frameJitter; }
+  glm::vec2 drawnExtent() const { return m_frameExtent; }
+  uint32_t* probeTable() const { return m_pushConst.giProbes; }
+
   // SceneFrameInfo::rasterGlow
   bool lightsWithEmitters() const { return m_glow; }
   // SceneFrameInfo::rasterPeople
@@ -243,6 +249,7 @@ private:
   glm::vec2                m_occJitter       = {};     // that frame's SceneFrameInfo::jitter
   float                    m_occLight        = 1.0F;   // ... and ::rasterLightScale
   glm::vec2                m_frameJitter     = {};     // this one's
+  glm::vec2                m_frameExtent{1.0F};         // ... in pixels of so many
   VkExtent2D               m_occExtent{};
   nvvk::DescriptorBindings m_occBindings;
   VkDescriptorSetLayout    m_occDescLayout{};
