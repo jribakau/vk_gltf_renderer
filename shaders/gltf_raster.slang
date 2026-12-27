@@ -848,7 +848,8 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     // GetSpecularOcclusion), instead of one factor over the whole IBL.
     // (an if, not ?:, which evaluates both sides: the rays would be traced anyway)
     float traced = occ.layers[0].x;
-    if(!haveOcclusion && material.hairFactor <= 0.0)
+    // (nor for what is next to nothing, as breath in the cold: its shade can't be seen)
+    if(!haveOcclusion && material.hairFactor <= 0.0 && pbrMat.opacity > 0.25)
       traced = rayTracedOcclusion(hit, pbrMat.N, AO_RADIUS_SURFACE, input.position.xy, pushConst.aoRays);
     const float  ao        = pbrMat.occlusion * traced;
     // (the gathered light's rays have met what is about: only the map's finer hollows are left)
