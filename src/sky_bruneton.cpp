@@ -50,6 +50,8 @@
 
 #include "sky_bruneton.hpp"
 
+static constexpr const char* kMemoryCategory = "Sky air";
+
 // The built-in worlds.
 //
 // Earth is upstream's apart from the aerosol, which upstream sets cleaner than any real sky --
@@ -254,6 +256,7 @@ nvvk::Image createLut(Resources& res, VkExtent3D extent, const char* debugName)
 
   nvvk::Image image;
   NVVK_CHECK(res.allocator.createImage(image, imageInfo, viewInfo));
+  res.appMemoryTracker.track(kMemoryCategory, image.allocation);
   nvvk::DebugUtil::getInstance().setObjectName(image.image, debugName);
 
   // CLAMP_TO_EDGE on every axis. The LUT mappings already put f(0) and f(1) at the first and last
@@ -620,6 +623,7 @@ void SkyBruneton::destroyScratch(Resources& res)
   {
     if(image->descriptor.sampler != VK_NULL_HANDLE)
       res.samplerPool.releaseSampler(image->descriptor.sampler);
+    res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);
     res.allocator.destroyImage(*image);
     *image = {};
   }
@@ -632,6 +636,7 @@ void SkyBruneton::destroyResources(Resources& res)
   {
     if(image->descriptor.sampler != VK_NULL_HANDLE)
       res.samplerPool.releaseSampler(image->descriptor.sampler);
+    res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);
     res.allocator.destroyImage(*image);
     *image = {};
   }

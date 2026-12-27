@@ -61,6 +61,8 @@ struct ImportOptions
   // source): they are taken, a reference each, instead of made again, so the two share their
   // streams, prims and BLASes. Everything else (entities, materials, skins) is the import's own.
   const struct ImportResult* meshesOf = nullptr;
+  // the file it is from, for MeshRecord::file and TextureRecord::file
+  std::string file;
 };
 
 struct ImportResult

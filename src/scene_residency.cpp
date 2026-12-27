@@ -5408,6 +5408,28 @@ MemoryLedger Residency::ledger() const
   return out;
 }
 
+std::vector<HeldImage> Residency::heldImages() const
+{
+  std::vector<HeldImage>     out;
+  std::map<TextureKey, TextureId> textureOf;
+  for(const auto& [id, image] : m_images)
+    if(image.key)
+      textureOf.emplace(*image.key, id.first);
+    else if(image.image)
+      out.push_back({.texture = id.first, .width = image.info.width, .height = image.info.height, .bytes = image.info.bytes});
+  for(const auto& [key, decoded] : m_decoded)
+    if(decoded.image)
+    {
+      const auto one = textureOf.find(key);
+      out.push_back({.texture = one != textureOf.end() ? one->second : TextureId{},
+                     .path    = key.hash == 0 ? key.path : std::string(),  // (of pixels held it is their shape)
+                     .width   = decoded.info.width,
+                     .height  = decoded.info.height,
+                     .bytes   = decoded.info.bytes});
+    }
+  return out;
+}
+
 size_t Residency::liveImages() const
 {
   size_t n = m_decoded.size();

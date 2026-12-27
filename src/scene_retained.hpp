@@ -275,6 +275,7 @@ struct RefineTables
 struct MeshRecord
 {
   std::string              name;
+  std::string              file;  // the file it came in (ImportOptions::file), for whoever reads what is held; or empty
   OwnerTag                 owner;
   std::vector<glm::vec3>   positions, normals;
   std::vector<glm::vec4>   tangents;  // generated when a submesh's material needs them
@@ -359,6 +360,7 @@ struct SamplerDesc
 struct TextureRecord
 {
   std::string                name;
+  std::string                file;  // the model's file it came with (ImportOptions::file), as MeshRecord::file
   // a path, absolute once the import found it (ImportOptions::imageSearchPaths); empty when the
   // bytes are held
   std::string                uri;
@@ -680,6 +682,8 @@ public:
   size_t                cameraCount() const { return m_cameras.size(); }
   size_t                clipCount() const { return m_clips.size(); }
   std::vector<ClipId>   clips() const;  // in slot order
+  std::vector<MeshId>    meshes() const;    // ... and so are these
+  std::vector<TextureId> textures() const;
 
   // edits
   // (`normals`, `tangents` and `cage` empty: kept)

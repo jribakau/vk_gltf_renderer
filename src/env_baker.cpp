@@ -65,6 +65,8 @@
 
 #include "_autogen/env_bake.slang.h"
 
+static constexpr const char* kMemoryCategory = "Environment";
+
 //--------------------------------------------------------------------------------------------------
 // One-time setup: compute pipeline, descriptor layout, the parameter uniform buffer, and the
 // transient command pool commit() submits through. No lat-long image yet -- that waits for
@@ -223,6 +225,7 @@ void EnvBaker::setResolution(Resources& res, VkExtent2D size)
   VkImageViewCreateInfo viewInfo       = DEFAULT_VkImageViewCreateInfo;
   viewInfo.subresourceRange.levelCount = m_mipLevels;
   NVVK_CHECK(res.allocator.createImage(m_colorImage, imageInfo, viewInfo));
+  res.appMemoryTracker.track(kMemoryCategory, m_colorImage.allocation);
   // The layout every bake sees: commit() transitions the fresh image before its first bake, and
   // preview() refuses to run until that commit has happened.
   m_colorImage.descriptor.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -242,6 +245,7 @@ void EnvBaker::setResolution(Resources& res, VkExtent2D size)
   NVVK_CHECK(res.allocator.createBuffer(m_importanceBuf,
                                         VkDeviceSize(kEnvSamplingGrid.width) * kEnvSamplingGrid.height * sizeof(float),
                                         VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT));
+  res.appMemoryTracker.track(kMemoryCategory, m_importanceBuf.allocation);
   NVVK_DBG_NAME(m_importanceBuf.buffer);
 
   // Written here, once per allocation, and never while a bake could be in flight: the set is not
@@ -262,6 +266,8 @@ void EnvBaker::destroyResources(Resources& res)
 {
   if(m_colorImage.descriptor.sampler != VK_NULL_HANDLE)
     res.samplerPool.releaseSampler(m_colorImage.descriptor.sampler);
+  res.appMemoryTracker.untrack(kMemoryCategory, m_colorImage.allocation);
+  res.appMemoryTracker.untrack(kMemoryCategory, m_importanceBuf.allocation);
   res.allocator.destroyImage(m_colorImage);
   res.allocator.destroyBuffer(m_importanceBuf);
   m_colorImage    = {};

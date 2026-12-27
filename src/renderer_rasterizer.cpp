@@ -73,6 +73,10 @@
 #include "dlss.hpp"
 #endif
 
+static constexpr const char* kMemoryShadow    = "Shadow map";
+static constexpr const char* kMemoryOcclusion = "Raster rays";
+static constexpr const char* kMemoryGlass     = "Behind glass";
+
 
 //--------------------------------------------------------------------------------------------------
 // Constructor: eagerly creates the DLSS-SR helper so that registerParameters() and
@@ -365,7 +369,10 @@ void Rasterizer::initShadowResources(Resources& resources)
 void Rasterizer::deinitShadowResources(Resources& resources)
 {
   if(m_shadowMap.image != VK_NULL_HANDLE)
+  {
+    resources.appMemoryTracker.untrack(kMemoryShadow, m_shadowMap.allocation);
     resources.allocator.destroyImage(m_shadowMap);
+  }
   m_shadowMapSize = m_shadowMapAsked = 0;
   if(m_shadowCompareSampler)
     resources.samplerPool.releaseSampler(m_shadowCompareSampler);
@@ -382,7 +389,10 @@ void Rasterizer::deinitShadowResources(Resources& resources)
 void Rasterizer::createShadowMap(VkCommandBuffer cmd, Resources& resources, int size)
 {
   if(m_shadowMap.image != VK_NULL_HANDLE)
+  {
+    resources.appMemoryTracker.untrack(kMemoryShadow, m_shadowMap.allocation);
     resources.allocator.destroyImage(m_shadowMap);
+  }
 
   const VkImageCreateInfo imageInfo{
       .sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -414,6 +424,7 @@ void Rasterizer::createShadowMap(VkCommandBuffer cmd, Resources& resources, int 
     made = resources.allocator.createImage(m_shadowMap, sized, viewInfo);
   }
   NVVK_CHECK(made);
+  resources.appMemoryTracker.track(kMemoryShadow, m_shadowMap.allocation);
   NVVK_DBG_NAME(m_shadowMap.image);
   m_shadowMapSize = size;
 
@@ -1313,7 +1324,10 @@ void Rasterizer::deinitOcclusion(Resources& resources)
 {
   for(nvvk::Image* image : occlusionImages())
     if(image->image != VK_NULL_HANDLE)
+    {
+      resources.appMemoryTracker.untrack(kMemoryOcclusion, image->allocation);
       resources.allocator.destroyImage(*image);
+    }
   m_occExtent = {};
   m_occFrame  = 0;
   for(VkPipeline* pipeline : {&m_occTracePipeline, &m_occAccumulatePipeline, &m_occFilterPipeline})
@@ -1339,6 +1353,7 @@ void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources
     if(image->image == VK_NULL_HANDLE)
       continue;
     nvvk::ResourceAllocator* allocator = &resources.allocator;
+    resources.appMemoryTracker.untrack(kMemoryOcclusion, image->allocation);
     resources.app->submitResourceFree([allocator, old = *image]() mutable { allocator->destroyImage(old); });
     *image = {};
   }
@@ -1365,6 +1380,7 @@ void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers},
     };
     NVVK_CHECK(resources.allocator.createImage(image, imageInfo, viewInfo));
+    resources.appMemoryTracker.track(kMemoryOcclusion, image.allocation);
     nvvk::cmdImageMemoryBarrier(cmd, {image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}});
   };
@@ -1744,6 +1760,7 @@ void Rasterizer::createOpaqueColorImage(Resources& resources)
   };
 
   NVVK_CHECK(resources.allocator.createImage(m_opaqueColorImage, imageInfo, viewInfo));
+  resources.appMemoryTracker.track(kMemoryGlass, m_opaqueColorImage.allocation);
   NVVK_DBG_NAME(m_opaqueColorImage.image);
 
   // Mip-aware linear sampler: getTransmissionSample() in gltf_raster.slang selects a mip level
@@ -1787,6 +1804,7 @@ void Rasterizer::destroyOpaqueColorImage(Resources& resources)
     return;
   resources.samplerPool.releaseSampler(m_opaqueColorImage.descriptor.sampler);
   m_opaqueColorImage.descriptor.sampler = VK_NULL_HANDLE;
+  resources.appMemoryTracker.untrack(kMemoryGlass, m_opaqueColorImage.allocation);
   resources.allocator.destroyImage(m_opaqueColorImage);
 }
 

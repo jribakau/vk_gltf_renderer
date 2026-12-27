@@ -58,6 +58,7 @@
 #include "pipeline_build_scope.hpp"
 
 namespace {
+constexpr const char* kMemoryLightReuse = "Path light reuse";
 // The path-trace profiler sections. Named once: cmdFrameSection() and getFrameTimerInfo() take a
 // std::string, and both are called every frame.
 const std::string kTimerPathTraceRq  = "Path Trace (RQ)";
@@ -1580,6 +1581,7 @@ void PathTracer::updateLightReuse(Resources& resources, VkExtent2D size, bool us
     if(!m_lightReuse && !m_lightReuseDlss && m_lightReservoirs.buffer != VK_NULL_HANDLE)
     {
       NVVK_CHECK(vkQueueWaitIdle(resources.app->getQueue(0).queue));  // the last frame may still write it
+      resources.appMemoryTracker.untrack(kMemoryLightReuse, m_lightReservoirs.allocation);
       resources.allocator.destroyBuffer(m_lightReservoirs);
       m_lightReservoirsSize = 0;
     }
@@ -1591,9 +1593,11 @@ void PathTracer::updateLightReuse(Resources& resources, VkExtent2D size, bool us
   if(m_lightReservoirsSize < need)
   {
     NVVK_CHECK(vkQueueWaitIdle(resources.app->getQueue(0).queue));
+    resources.appMemoryTracker.untrack(kMemoryLightReuse, m_lightReservoirs.allocation);
     resources.allocator.destroyBuffer(m_lightReservoirs);
     NVVK_CHECK(resources.allocator.createBuffer(m_lightReservoirs, need,
                                                 VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT));
+    resources.appMemoryTracker.track(kMemoryLightReuse, m_lightReservoirs.allocation);
     NVVK_DBG_NAME(m_lightReservoirs.buffer);
     m_lightReservoirsSize = need;
     m_lightReuseLastOn    = false;  // nothing written in it yet

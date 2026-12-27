@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <vk_mem_alloc.h>
 
@@ -59,6 +60,8 @@ struct GpuMemoryStats
   uint64_t totalDeallocations = 0;  // Lifetime deallocation count
   uint64_t peakBytes          = 0;  // High water mark for bytes
   uint32_t peakCount          = 0;  // Maximum concurrent allocations
+  uint64_t deviceBytes        = 0;  // Of currentBytes, what lies in the GPU's own memory
+  uint64_t peakDeviceBytes    = 0;  // High water mark for deviceBytes
 };
 
 // GPU memory tracker for monitoring allocations.
@@ -90,6 +93,9 @@ public:
 
   // Get statistics for all categories combined
   GpuMemoryStats getTotalStats() const;
+
+  // Every category there has been, with its statistics
+  std::vector<std::pair<std::string, GpuMemoryStats>> getAll() const;
 
   // Get all category names that have non-zero current bytes (for UI iteration)
   // sortBy: How to sort the returned categories

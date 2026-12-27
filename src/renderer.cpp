@@ -125,6 +125,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
     m_memoryBudgetExtension = std::any_of(extensions.begin(), extensions.end(), [](const VkExtensionProperties& e) {
       return std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
     });
+    m_memoryBefore = deviceMemoryBudget().usage;
   }
 
   // ===== Settings Handler (ImGui persistent) =====
@@ -841,7 +842,7 @@ std::string GltfRenderer::refuseFrameSize(VkExtent2D size, double extraBytesPerP
 GltfRenderer::AllocatedMemory GltfRenderer::allocatedMemory() const
 {
   AllocatedMemory out;
-  if(!m_app)
+  if(!m_app || !m_resources.allocator.getDevice())
     return out;
   VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
   vmaGetHeapBudgets(m_resources.allocator, budgets);
@@ -853,7 +854,50 @@ GltfRenderer::AllocatedMemory GltfRenderer::allocatedMemory() const
       out.blocks += budgets[i].statistics.blockBytes;
       out.allocations += budgets[i].statistics.allocationBytes;
     }
+    else
+      out.system += budgets[i].statistics.blockBytes;
   return out;
+}
+
+HostRenderer::MemoryParts GltfRenderer::memoryParts() const
+{
+  MemoryParts out{.before = m_memoryBefore, .system = allocatedMemory().system};
+  const auto  add = [&](const nvvkgltf::GpuMemoryTracker& of) {
+    for(const auto& [name, stats] : of.getAll())
+      if(stats.peakDeviceBytes > 0)
+        out.parts.push_back({name, stats.deviceBytes, stats.peakDeviceBytes});
+  };
+  add(m_resources.appMemoryTracker);
+  if(m_resources.retainedGpu)
+    add(m_resources.retainedGpu->backend().memory());
+  // The HDR environment's own: its classes are nvpro_core2's, which has no tracker
+  uint64_t   environment = 0;
+  const auto held        = [&](VmaAllocation allocation) {
+    VmaAllocationInfo     info{};
+    VkMemoryPropertyFlags flags = 0;
+    if(!allocation)
+      return;
+    vmaGetAllocationInfo(m_resources.allocator, allocation, &info);
+    vmaGetAllocationMemoryProperties(m_resources.allocator, allocation, &flags);
+    environment += flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? info.size : 0;
+  };
+  if(!m_envOwnedByBaker)  // (else that image is EnvBaker's, which counts it)
+    held(const_cast<nvvk::HdrIbl&>(m_resources.hdrIbl).getHdrImage().allocation);  // (it only reads)
+  held(m_resources.hdrIbl.getEnvAccel().allocation);
+  held(m_resources.hdrIbl.getEnvAccelCompensated().allocation);
+  for(const nvvk::Image& image : m_resources.hdrDome.getTextures())
+    held(image.allocation);
+  out.parts.push_back({"HDR environment", environment, environment});
+#if defined(USE_DLSS)
+  if(const Dlss* dlss = activeDlss())
+    out.dlss = dlss->allocatedBytes();
+#endif
+  return out;
+}
+
+std::vector<rs::HeldImage> GltfRenderer::heldImages() const
+{
+  return m_resources.retainedGpu ? m_resources.retainedGpu->residency().heldImages() : std::vector<rs::HeldImage>{};
 }
 
 uint64_t GltfRenderer::sceneBudget() const

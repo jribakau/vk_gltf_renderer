@@ -241,6 +241,20 @@ std::vector<ClipId> RetainedScene::clips() const
   return out;
 }
 
+std::vector<MeshId> RetainedScene::meshes() const
+{
+  std::vector<MeshId> out;
+  m_meshes.forEach([&](MeshId id, const auto&) { out.push_back(id); });
+  return out;
+}
+
+std::vector<TextureId> RetainedScene::textures() const
+{
+  std::vector<TextureId> out;
+  m_textures.forEach([&](TextureId id, const auto&) { out.push_back(id); });
+  return out;
+}
+
 void RetainedScene::releaseMaterialTextures(const MaterialRecord& material)
 {
   if(material.textures)

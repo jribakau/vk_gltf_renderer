@@ -445,7 +445,11 @@ ImportResult importGltf(RetainedScene& scene, const tinygltf::Model& model, cons
   // ---- images and the texture table every material of this file shares
   std::vector<TextureId> images(model.images.size());
   for(size_t i = 0; i < model.images.size(); i++)
-    images[i] = scene.addTexture(textureRecordOf(model, i, options.imageSearchPaths));
+  {
+    TextureRecord t = textureRecordOf(model, i, options.imageSearchPaths);
+    t.file          = options.file;
+    images[i]       = scene.addTexture(std::move(t));
+  }
   auto table = std::make_shared<TextureTable>();
   for(const tinygltf::Texture& texture : model.textures)
   {
@@ -548,6 +552,7 @@ ImportResult importGltf(RetainedScene& scene, const tinygltf::Model& model, cons
       {
         MeshRecord r;
         r.name      = mesh.name;
+        r.file      = options.file;
         r.owner     = {options.prop, int32_t(mi)};
         r.positions = attribute<glm::vec3>(model, p.attributes, "POSITION");
         r.normals   = attribute<glm::vec3>(model, p.attributes, "NORMAL");

@@ -29,6 +29,16 @@
 
 namespace nvvkgltf {
 
+namespace {
+// What of an allocation lies in the GPU's own memory: all of it or nothing
+uint64_t deviceBytes(VmaAllocator alloc, VmaAllocation allocation, const VmaAllocationInfo& info)
+{
+  VkMemoryPropertyFlags flags = 0;
+  vmaGetAllocationMemoryProperties(alloc, allocation, &flags);
+  return flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? info.size : 0;
+}
+}  // namespace
+
 void GpuMemoryTracker::track(std::string_view category, const nvvk::RenderTarget& renderTarget, uint32_t colorCount)
 {
   VkExtent2D sz = renderTarget.getSize();
@@ -50,10 +60,13 @@ void GpuMemoryTracker::track(std::string_view category, VmaAllocation allocation
   VmaAllocationInfo allocInfo;
   vmaGetAllocationInfo(*m_alloc, allocation, &allocInfo);
 
+  const uint64_t onDevice = deviceBytes(*m_alloc, allocation, allocInfo);
+
   std::lock_guard<std::mutex> lock(m_mutex);
   std::string                 categoryStr(category);
   auto&                       stats = m_stats[categoryStr];
   stats.currentBytes += allocInfo.size;
+  stats.deviceBytes += onDevice;
   stats.currentCount += 1;
   stats.totalAllocations += 1;
 
@@ -62,6 +75,8 @@ void GpuMemoryTracker::track(std::string_view category, VmaAllocation allocation
     stats.peakBytes = stats.currentBytes;
   if(stats.currentCount > stats.peakCount)
     stats.peakCount = stats.currentCount;
+  if(stats.deviceBytes > stats.peakDeviceBytes)
+    stats.peakDeviceBytes = stats.deviceBytes;
 }
 
 void GpuMemoryTracker::untrack(std::string_view category, const nvvk::RenderTarget& renderTarget, uint32_t colorCount)
@@ -84,6 +99,7 @@ void GpuMemoryTracker::untrack(std::string_view category, VmaAllocation allocati
 
   VmaAllocationInfo allocInfo;
   vmaGetAllocationInfo(*m_alloc, allocation, &allocInfo);
+  const uint64_t onDevice = deviceBytes(*m_alloc, allocation, allocInfo);
 
   std::lock_guard<std::mutex> lock(m_mutex);
   std::string                 categoryStr(category);
@@ -94,6 +110,7 @@ void GpuMemoryTracker::untrack(std::string_view category, VmaAllocation allocati
   auto& stats = it->second;
   if(stats.currentBytes >= allocInfo.size)
     stats.currentBytes -= allocInfo.size;
+  stats.deviceBytes -= std::min(stats.deviceBytes, onDevice);
   if(stats.currentCount > 0)
     stats.currentCount -= 1;
   stats.totalDeallocations += 1;
@@ -121,8 +138,16 @@ nvvkgltf::GpuMemoryStats GpuMemoryTracker::getTotalStats() const
     total.totalDeallocations += stats.totalDeallocations;
     total.peakBytes += stats.peakBytes;
     total.peakCount += stats.peakCount;
+    total.deviceBytes += stats.deviceBytes;
+    total.peakDeviceBytes += stats.peakDeviceBytes;
   }
   return total;
+}
+
+std::vector<std::pair<std::string, GpuMemoryStats>> GpuMemoryTracker::getAll() const
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return {m_stats.begin(), m_stats.end()};
 }
 
 std::vector<std::string> GpuMemoryTracker::getActiveCategories(CategorySortBy sortBy /*= CategorySortBy::eName*/,
@@ -169,6 +194,7 @@ void GpuMemoryTracker::reset()
     stats.currentCount = 0;
     stats.peakBytes    = 0;
     stats.peakCount    = 0;
+    stats.deviceBytes = stats.peakDeviceBytes = 0;
     // Keep stats.totalAllocations and stats.totalDeallocations for lifetime tracking
   }
 }

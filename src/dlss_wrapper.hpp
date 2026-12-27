@@ -67,6 +67,10 @@ public:
   const NVSDK_NGX_Parameter* getNgxParams() const { return m_ngxParams; }
   NVSDK_NGX_Parameter*       getNgxParams() { return m_ngxParams; }
 
+  // The GPU memory the DLSS features hold for themselves, which NGX allocates past the resource allocator;
+  // 0 where NGX doesn't say
+  uint64_t allocatedBytes() const;
+
   // Generic NGX feature query, valid after init().
   NVSDK_NGX_Result isFeatureAvailable(NVSDK_NGX_Feature feature);
 

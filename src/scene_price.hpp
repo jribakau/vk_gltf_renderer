@@ -93,6 +93,16 @@ struct MemoryLedger
   uint64_t          stagingLive = 0;
 };
 
+// An image resident, and one of the textures that are it (none: nothing samples it any more, and it waits to be
+// wanted again or trimmed)
+struct HeldImage
+{
+  TextureId   texture;
+  std::string path;  // its file, or empty: it came inside another
+  uint32_t    width = 0, height = 0;
+  uint64_t    bytes = 0;
+};
+
 // What a mesh will hold, in the counts that decide it. A refined mesh's drawn vertices are made on the
 // GPU from its cage through `levels` of stencils (MeshRecord::refine).
 // A host's worn items as the Fit sees them: what could be made a step coarser or finer. The host makes them,

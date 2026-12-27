@@ -170,6 +170,24 @@ NVSDK_NGX_Result NgxContext::deinit()
   return NVSDK_NGX_Result_Success;
 }
 
+uint64_t NgxContext::allocatedBytes() const
+{
+  if(!m_ngxParams)
+    return 0;
+  uint64_t all = 0;
+  // Super Resolution's count and Ray Reconstruction's, each from a callback of its own
+  for(const char* which : {NVSDK_NGX_Parameter_DLSSGetStatsCallback, NVSDK_NGX_Parameter_DLSSDGetStatsCallback})
+  {
+    void* callback = nullptr;
+    NVSDK_NGX_Parameter_GetVoidPointer(m_ngxParams, which, &callback);
+    unsigned long long bytes = 0;
+    if(callback && NVSDK_NGX_SUCCEED(reinterpret_cast<PFN_NVSDK_NGX_DLSS_GetStatsCallback>(callback)(m_ngxParams)))
+      NVSDK_NGX_Parameter_GetULL(m_ngxParams, NVSDK_NGX_Parameter_SizeInBytes, &bytes);
+    all += bytes;
+  }
+  return all;
+}
+
 NVSDK_NGX_Result NgxContext::isFeatureAvailable(NVSDK_NGX_Feature feature)
 {
   if(m_ngxParams == nullptr)

@@ -1701,6 +1701,12 @@ and the copy goes 120 frames later, so a drag that pauses keeps it; and an insta
 moves. The clip that plays is a `rs::ClipPlayer` on the store (`setHostClip`), driven by
 `AnimationControl`.
 
+What the GPU's memory is taken up with: `HostRenderer::memoryParts()` has each category of the two `GpuMemoryTracker`s (the
+renderer's own, `Resources::appMemoryTracker`, and the retained scene's, `Retained/...`), what of it lies on the device, now and at
+most, and what DLSS says it holds for itself. `heldImages()` has each image and `memoryLedger()` each mesh;
+`ImportOptions::file` names the file they came in. A new target or a buffer of some size is tracked where it is made and
+untracked where it is freed: what isn't shows only as the difference to `MemoryBudget::allocatorAllocations`.
+
 Four settings, none remembered:
 
 - `blasScratchBudgetMB` (512): the scratch one batch of the retained scene's BLAS builds shares

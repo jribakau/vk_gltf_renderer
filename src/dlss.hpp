@@ -233,6 +233,8 @@ public:
   // The NGX context, for a feature of another's (RrStillDenoiser): null until NGX is up with this
   // kind's feature available. It lives until deinit(), which the other must outlast.
   NgxContext* ngxContext() { return isAvailable() ? &m_ngx : nullptr; }
+  // the GPU memory DLSS holds for itself (NgxContext::allocatedBytes)
+  uint64_t allocatedBytes() const { return isAvailable() ? m_ngx.allocatedBytes() : 0; }
   // Takes the async NGX init's result once it is in, as tick() does, for frames that do not tick (an
   // idle still's); a first readiness still reaches the renderer on the next tick (needsRecreate())
   void pollInit() { consumePendingInitResult(); }

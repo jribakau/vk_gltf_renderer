@@ -319,6 +319,24 @@ public:
     VkDeviceSize allocatorBlocks = 0, allocatorAllocations = 0;
   };
   virtual MemoryBudget deviceMemoryBudget() const = 0;
+  // What the GPU's memory is taken up with, as far as the renderer counts it (GpuMemoryTracker): a part for each
+  // category of its own and of the retained scene's, under the names they have there. In `usage` above is more
+  // than their sum: what DLSS holds for itself (`dlss`), the allocator's empty room, and what the driver takes for
+  // the pipelines, the window and itself (some of it before there was a renderer: `before`). Application thread.
+  struct MemoryParts
+  {
+    struct Part
+    {
+      std::string name;
+      uint64_t    now = 0, highest = 0;  // on the device
+    };
+    std::vector<Part> parts;
+    uint64_t          dlss = 0, before = 0;
+    uint64_t          system = 0;  // the allocator's blocks that are in system memory
+  };
+  virtual MemoryParts memoryParts() const { return {}; }
+  // Each image the retained scene holds on the GPU, once however many textures are it. Application thread.
+  virtual std::vector<rs::HeldImage> heldImages() const { return {}; }
   virtual uint32_t     frameBytesPerPixel() const = 0;
   // The last frame the application thread recorded, for the host's drag timing at its next update: its
   // recording's time (onRender), and whether the frame before it was already done on the GPU when it

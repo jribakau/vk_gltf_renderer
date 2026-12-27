@@ -502,6 +502,8 @@ public:
   uint64_t    graceBytes() const { return m_graceBytes; }
   // What is resident now, in the bytes the backend holds, and what is let go of and not freed yet
   MemoryLedger ledger() const;
+  // Each image resident, once however many textures are it
+  std::vector<HeldImage> heldImages() const;
 
   // ---- what the renderers read
   uint64_t    sceneDesc() const;  // GltfScene's address

@@ -56,6 +56,8 @@ namespace shaderio {
 
 namespace {
 
+constexpr const char* kMemoryCategory = "Sky clouds";
+
 nvvk::Image createImage(Resources&           res,
                         VkExtent3D           extent,
                         VkFormat             format,
@@ -79,6 +81,7 @@ nvvk::Image createImage(Resources&           res,
 
   nvvk::Image image;
   NVVK_CHECK(res.allocator.createImage(image, imageInfo, viewInfo));
+  res.appMemoryTracker.track(kMemoryCategory, image.allocation);
   nvvk::DebugUtil::getInstance().setObjectName(image.image, debugName);
 
   // The noise tiles on every axis; the cloud images wrap round the horizon and stop at the zenith
@@ -116,6 +119,7 @@ void destroyImage(Resources& res, nvvk::Image& image)
 {
   if(image.descriptor.sampler != VK_NULL_HANDLE)
     res.samplerPool.releaseSampler(image.descriptor.sampler);
+  res.appMemoryTracker.untrack(kMemoryCategory, image.allocation);
   res.allocator.destroyImage(image);
   image = {};
 }

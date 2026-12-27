@@ -378,6 +378,8 @@ public:
   // its device-local heaps and the bytes in use; `known` is false on a device without the
   // extension. A physical-device query: any thread.
   MemoryBudget deviceMemoryBudget() const override;
+  MemoryParts  memoryParts() const override;
+  std::vector<rs::HeldImage> heldImages() const override;
   // What a pixel of the frame costs in the mode drawn, an estimate of the per-pixel buffers (the
   // G-buffers; under RTX the DLSS guides and output, the still denoiser's images, the hand-off
   // and the upscaler's own history). Updated each frame; any thread.
@@ -400,6 +402,7 @@ public:
   struct AllocatedMemory
   {
     uint64_t blocks = 0, allocations = 0;
+    uint64_t system = 0;  // its blocks in system memory
   };
   AllocatedMemory allocatedMemory() const;
   // Frames that ran a renderer so far (Resources::drawnFrameCount): a count that stands still is a
@@ -828,6 +831,7 @@ private:
   uint64_t              m_lastFrameSignal = 0;    // the frame semaphore's value the last frame signals
   std::atomic<uint64_t> m_frameSizePacked{0};  // width << 32 | height
   bool                  m_memoryBudgetExtension = false;  // the device has VK_EXT_memory_budget (onAttach)
+  uint64_t              m_memoryBefore          = 0;      // what the driver counted then, with nothing of the renderer's yet
   std::atomic<uint32_t> m_maxTextureExtent{0};
   uint64_t              m_pendingGeometry = 0;  // admitted and not resident yet
   std::function<void(const std::string&)> m_noticeSink;
