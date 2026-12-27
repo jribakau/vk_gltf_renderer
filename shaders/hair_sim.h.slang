@@ -15,6 +15,11 @@
 //           simulated strand's own span, a following strand's three nearest leads at the spans and shares
 //           made once with the tables), into the cage the refinement reads
 //
+// and for the free motion, before pass 1, what tells it how crowded the strands are (HairFrame::crowdSize):
+//
+//   pass 4, per node of a coarse grid about the head (hairCrowdClear): emptied
+//   pass 5, per simulated point (hairCrowdAdd): the length of strand it stands for, added to the nodes about it
+//
 // The math is dynamic.cpp's, point for point; tests/figure/test_hair_dynamic.cpp runs these functions
 // as C++ against it.
 //
@@ -28,6 +33,13 @@
 #include "nvshaders/slang_types.h"
 
 NAMESPACE_SHADERIO_BEGIN()
+
+// Many threads add to a node of the crowd's grid at once
+#ifdef __cplusplus
+#define HAIR_ADD(to, much) (to) += (much)
+#else
+#define HAIR_ADD(to, much) InterlockedAdd(to, much)
+#endif
 
 #define HAIR_WORKGROUP 64
 #define HAIR_NONE 0xFFFFFFFFu
@@ -62,7 +74,14 @@ static const float kHairPassed    = 0.6f;     // what of a point's way back to i
                                               // With more of it a strand never comes to rest, with less its tip whips
 static const float kHairTug       = 0.5f;     // of how far the next point gets ahead of its span
 static const float kHairRubs      = 0.1f;     // of its speed against the point before that a point loses a small step
-static const float kHairGrips     = 0.3f;     // of how far it is pushed off her, what it slides less along her
+static const float kHairGivesWay  = 4.0f;     // times further along a collider a small step takes a span that points into it
+static const float kHairSunkEnds  = 0.5f;     // cm that it may lie less deep in a collider for each it is off the pose
+// Where strands are closer together than on the pose they press each other apart (hairCrowdPush)
+static const float kHairCrowdOne   = 4096.0f;  // a centimetre of strand on the grid, which counts in whole numbers
+static const float kHairCrowdLoose = 1.2f;     // times as crowded as on the pose before they press
+static const float kHairCrowdPress = 2500.0f;  // cm/s^2, where they are as crowded again as that
+static const float kHairCrowdMost  = 1.5f;     // ... and what more of it than so many times over counts for nothing
+static const float kHairCrowdStops = 0.35f;    // of a point's way in among them it loses a small step there
 static const float kHairFollowOut = 0.5f;     // cm off its pose from which what follows is kept off the colliders
 
 // A strand: its simulated points (span.x first, span.y how many; none: it follows `leads`), whether it
@@ -81,8 +100,9 @@ struct HairStrand
 };
 
 // A simulated point: its cage vertex (info.x), its place among its strand's points (info.y) and its
-// strand (info.z), its place along the strand, 0 to 1 (rest.x), and its span's length from the point
-// before (rest.y)
+// strand (info.z), its place along the strand, 0 to 1 (rest.x), its span's length from the point
+// before (rest.y). For the free motion, how crowded it is there on the pose (rest.z, rs::hairCrowdOf), and by how much
+// it may come nearer to a collider than its strand is kept, being so on the pose, cm (rest.w)
 struct HairPoint
 {
   uint4  info;
@@ -118,6 +138,11 @@ struct HairFrame
   float4 air;
   // where the three waves that it comes and goes by are, radians (xyz), and how firm the roots are (w)
   float4 waves;
+  // the grid that tells how crowded the strands are, in the mesh's space: its first node (xyz) and spacing (w), cm;
+  // its nodes along each axis (xyz) and whether it is asked for (w); how much the strands press each other apart (x)
+  float4 crowdOrigin;
+  uint4  crowdSize;
+  float4 crowd;
 };
 
 // What every pass reads, in a buffer of its own (HairPushConstant::hair)
@@ -141,6 +166,7 @@ struct HairBuffers
   float3*     out;        // the cage drawn
   float*      field;      // the colliders' distance grid, x fastest (none: nothing to meet)
   float4*     turn;       // how each simulated point has turned from its pose (pass 3, the free motion alone)
+  uint*       crowded;    // how much strand is about each node of the crowd's grid, x fastest
   uint4       counts;     // strands, simulated points, cage vertices, 0
   HairFrame   step;
 };
@@ -342,6 +368,97 @@ inline float hairShare(float rate, float h)
   return k / (1.0f + k);
 }
 
+// ---- how crowded the strands are
+
+// The node of the crowd's grid nearest to `p` and how far past it that is, in cells (-0.5 to 0.5 along each axis).
+// False where the nodes about it aren't all on the grid
+inline bool hairCrowdNode(HairFrame f, float3 p, NVSHADERS_INOUT_TYPE(float3) node, NVSHADERS_INOUT_TYPE(float3) past)
+{
+  const float3 g = (p - hairXyz(f.crowdOrigin)) * (1.0f / f.crowdOrigin.w);
+  node           = float3(floor(g.x + 0.5f), floor(g.y + 0.5f), floor(g.z + 0.5f));
+  past           = g - node;
+  return node.x >= 1.0f && node.y >= 1.0f && node.z >= 1.0f && node.x + 2.0f <= float(f.crowdSize.x)
+         && node.y + 2.0f <= float(f.crowdSize.y) && node.z + 2.0f <= float(f.crowdSize.z);
+}
+
+// What of a point `past` its nearest node goes to that one (n 0) and to those either side of it (-1 and 1), and how
+// that changes with `past`: a quadratic B-spline, so that nothing jumps as a point moves from cell to cell
+inline float hairBell(float past, int n)
+{
+  const float to = 0.5f + float(n) * past;
+  return n == 0 ? 0.75f - past * past : 0.5f * to * to;
+}
+
+inline float hairBellSlope(float past, int n)
+{
+  return n == 0 ? -2.0f * past : float(n) * (0.5f + float(n) * past);
+}
+
+inline uint hairCrowdPlace(HairFrame f, float3 node, int x, int y, int z)
+{
+  return uint(int(node.x) + x) + f.crowdSize.x * (uint(int(node.y) + y) + f.crowdSize.y * uint(int(node.z) + z));
+}
+
+// pass 4: node `i` emptied
+inline void hairCrowdClear(HairBuffers* hb, uint i)
+{
+  hb->crowded[i] = 0u;
+}
+
+// pass 5: simulated point `c` added
+inline void hairCrowdAdd(HairBuffers* hb, uint c)
+{
+  float3 node = float3(0.0f, 0.0f, 0.0f), past = float3(0.0f, 0.0f, 0.0f);
+  if(!hairCrowdNode(hb->step, hairXyz(hb->x[c]), node, past))
+    return;
+  // half of the span before it and half of the one after
+  const uint4 span   = hb->strands[hb->points[c].info.z].span;
+  const float before = c > span.x ? hb->points[c].rest.y : 0.0f, after = c + 1u < span.x + span.y ? hb->points[c + 1u].rest.y : 0.0f;
+  for(int z = -1; z <= 1; z++)
+    for(int y = -1; y <= 1; y++)
+      for(int x = -1; x <= 1; x++)
+      {
+        const float share = hairBell(past.x, x) * hairBell(past.y, y) * hairBell(past.z, z);
+        const uint  much  = uint(0.5f * (before + after) * share * kHairCrowdOne + 0.5f);
+        HAIR_ADD(hb->crowded[hairCrowdPlace(hb->step, node, x, y, z)], much);
+      }
+}
+
+// How much strand is about `p`, cm to a cell, and which way there is more of it, for each cell that way
+inline float hairCrowdAt(HairBuffers* hb, HairFrame f, float3 p, NVSHADERS_INOUT_TYPE(float3) more)
+{
+  more        = float3(0.0f, 0.0f, 0.0f);
+  float3 node = float3(0.0f, 0.0f, 0.0f), past = float3(0.0f, 0.0f, 0.0f);
+  if(!hairCrowdNode(f, p, node, past))
+    return 0.0f;
+  float sum = 0.0f;
+  for(int z = -1; z <= 1; z++)
+    for(int y = -1; y <= 1; y++)
+      for(int x = -1; x <= 1; x++)
+      {
+        const float much = float(hb->crowded[hairCrowdPlace(f, node, x, y, z)]) * (1.0f / kHairCrowdOne);
+        const float a = hairBell(past.x, x), b = hairBell(past.y, y), c = hairBell(past.z, z);
+        sum += much * a * b * c;
+        more = more + float3(hairBellSlope(past.x, x) * b * c, a * hairBellSlope(past.y, y) * c, a * b * hairBellSlope(past.z, z)) * much;
+      }
+  return sum;
+}
+
+// What the strands about a point do to its `move` in a small step: where it is more crowded than on the pose, `own`,
+// they press it to where there are fewer, and take from its way in among them, so that nothing swings by it
+inline float3 hairCrowdPush(HairBuffers* hb, HairFrame f, float3 p, float own, float3 move)
+{
+  float3      more = float3(0.0f, 0.0f, 0.0f);
+  const float over = min(hairCrowdAt(hb, f, p, more) / max(own, 1e-4f) - kHairCrowdLoose, kHairCrowdMost);
+  const float much = length(more);
+  if(over <= 0.0f || much < 1e-4f)
+    return float3(0.0f, 0.0f, 0.0f);
+  // (hardly a way there is more of it: hardly a way to go)
+  const float3 in = more * (1.0f / (much + 0.1f * own));
+  const float  h  = f.gravity.w;
+  return in * -(over * kHairCrowdPress * f.crowd.x * h * h + max(dot(move, in), 0.0f) * min(over * f.crowd.x, 1.0f) * kHairCrowdStops);
+}
+
 // The way that the air goes past `p` in a small step: `air` with waves in it, some along it and some across
 inline float3 hairAir(HairFrame f, float3 p, float own)
 {
@@ -393,6 +510,7 @@ inline float hairStepWhole(HairBuffers* hb, uint s)
   const float3 fall     = hairXyz(f.gravity);
   const float3 rest     = float3(0.0f, -f.frame.w, 0.0f);
   const bool   collide  = st.span.z != 0u && f.fieldSize.w != 0u;
+  const bool   crowded  = f.crowdSize.w != 0u;
   float        went     = 0.0f;
   for(uint k = 0u; k < n; k++)
   {
@@ -439,6 +557,8 @@ inline float hairStepWhole(HairBuffers* hb, uint s)
       const float3 across = wind - lies * dot(wind, lies);
       const float  a      = drag * length(across);
       float3       pred   = at + move + across * (a / (1.0f + a)) + hairWeighs(fall, rest, hairThen(turned, hairArc(goal, lies)), lies);
+      if(crowded)
+        pred = pred + hairCrowdPush(hb, f, from, hb->points[i].rest.z, pred - from);
       // to its place on the pose: less than a spring would, the further it is from there
       const float rate = firm * kHairRootHold * exp(-cm / kHairRootFirm) + hold * lerp(kHairHoldNear, kHairHoldFar, along);
       pred             = pred + (aim - pred) * hairShare(rate / (1.0f + length(aim - pred) / kHairYields), h);
@@ -456,19 +576,23 @@ inline float hairStepWhole(HairBuffers* hb, uint s)
       const float3 bent    = (dir - now) * len;
       pred                 = before + dir * len;
       // off her, and slower along her
-      float3       held   = float3(0.0f, 0.0f, 0.0f);
-      float3       normal = float3(0.0f, 1.0f, 0.0f);
-      const float3 into   = pred;
-      if(collide && hairPushOut(hb->field, f, pred, hairGap(st.contact.x, st.contact.y, along), normal))
+      float3 held   = float3(0.0f, 0.0f, 0.0f);
+      float3 normal = float3(0.0f, 1.0f, 0.0f);
+      // (what lies in the collider on the pose does so there alone: any further off it is kept out like the rest)
+      const float sunk = max(hb->points[i].rest.w - kHairSunkEnds * length(pred - aim), 0.0f);
+      if(collide && hairPushOut(hb->field, f, pred, hairGap(st.contact.x, st.contact.y, along) - sunk, normal))
       {
-        // the harder it is pressed on her the more, up to where it lies still: one held off its place by her
-        // shoulder would creep up on it and slip back without end
-        const float3 slid  = pred - at;
-        const float3 slide = slid - normal * dot(slid, normal);
-        const float  press = kHairGrips * length(pred - into) / max(length(slide), 1e-6f);
-        pred               = pred - slide * clamp(max(st.contact.z, press), 0.0f, 1.0f);
-        pred              = before + hairUnit(pred - before, dir) * len;
-        held              = normal * max(dot(pred - at, normal), 0.0f);
+        const float3 slid = pred - at;
+        pred              = pred - (slid - normal * dot(slid, normal)) * st.contact.z;
+        // as long as its span again along the collider: along the span, one that points into it would go back in there
+        const float3 to   = pred - before;
+        const float  rise = dot(to, normal);
+        const float3 flat = to - normal * rise;
+        const float  wide = sqrt(max(len * len - rise * rise, 0.0f));
+        pred              = before + hairUnit(normal * rise + flat * clamp(wide / max(length(flat), 1e-4f), 1.0f, kHairGivesWay), dir) * len;
+        // (none of which is speed: it would swing by it without end)
+        const float3 gave = pred - (before + hairUnit(to, dir) * len);
+        held              = normal * max(dot(pred - at, normal), 0.0f) + gave - normal * dot(gave, normal);
       }
       // the speed of the point before has in it what this one's length and bend do to it
       if(j >= 2u)

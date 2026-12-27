@@ -32,6 +32,10 @@ struct HairTables
   // far along each lead's span (hair::GpuTables::cageLead, cageShare)
   std::vector<glm::uvec4> cageLead;
   std::vector<glm::vec4>  cageShare;
+  // the grid that tells how crowded the strands are, in the mesh's space (hairCrowdOf): its first node and spacing, and
+  // its nodes along each axis. None: they don't press each other apart
+  glm::vec4  crowdOrigin{0.f, 0.f, 0.f, 1.f};
+  glm::uvec3 crowdSize{0u};
 };
 
 // A distance to the colliders on a grid, in the mesh's space (physics::DistanceField's), x fastest
@@ -67,6 +71,8 @@ struct HairStep
   glm::vec3 air{0.f};
   float     drag = 0.004f, gusts = 0.f;
   glm::vec3 waves{0.f};
+  // ... and how much its strands press each other apart where they are closer together than on the pose (0: not at all)
+  float crowd = 0.f;
   // ... and the weight that the pose hangs under already, cm/s^2 down its y: `gravity` is what there is besides
   float weight = 0.f;
 };
@@ -97,7 +103,7 @@ inline glm::mat4 hairMoveEach(const glm::mat4& whole, uint32_t times)
 
 // What the passes read of a frame that asks `step` in `steps` small steps and is `share` of one past the last.
 // `asked`: it is the frame's first run, so that the move it asks is still to be carried
-inline shaderio::HairFrame hairFrame(const HairStep& step, uint32_t steps, float share, bool start, bool asked, const HairField* field)
+inline shaderio::HairFrame hairFrame(const HairStep& step, uint32_t steps, float share, bool start, bool asked, const HairField* field, const HairTables& tables)
 {
   shaderio::HairFrame f{};
   const float         h    = float(kHairSmallStep);
@@ -116,7 +122,51 @@ inline shaderio::HairFrame hairFrame(const HairStep& step, uint32_t steps, float
   f.whole = {step.whole ? 1.f : 0.f, std::max(step.hold, 0.f), std::max(step.bend, 0.f), std::max(step.drag, 0.f)};
   f.air   = {step.air, std::clamp(step.gusts, 0.f, 1.f)};
   f.waves = {step.waves, std::max(step.root, 0.f)};
+  // (a frame with no small step has nothing to press)
+  const bool crowd = step.whole && step.crowd > 0.f && steps > 0u && tables.crowdSize.x > 0u;
+  f.crowdOrigin    = tables.crowdOrigin;
+  f.crowdSize      = {tables.crowdSize, crowd ? 1u : 0u};
+  f.crowd          = {std::max(step.crowd, 0.f), 0.f, 0.f, 0.f};
   return f;
+}
+
+// Makes a hair's grid for how crowded its strands are, and what each point has to know for that, on a pose `cage` that
+// it keeps: in its mesh's space it moves by its swing alone. `margin`: how far off the pose it still counts, cm
+inline void hairCrowdOf(HairTables& tables, const std::vector<glm::vec3>& cage, float cell = 2.5f, float margin = 15.f)
+{
+  if(tables.points.empty())
+    return;
+  glm::vec3              least(1e9f), most(-1e9f);
+  std::vector<glm::vec4> at;
+  for(const shaderio::HairPoint& p : tables.points)
+  {
+    at.emplace_back(cage[p.info.x], 0.f);
+    least = glm::min(least, glm::vec3(at.back()));
+    most  = glm::max(most, glm::vec3(at.back()));
+  }
+  tables.crowdOrigin = {least - margin, cell};
+  tables.crowdSize   = glm::uvec3(glm::ceil((most - least + 2.f * margin) / cell)) + 1u;
+
+  std::vector<uint32_t> crowded(size_t(tables.crowdSize.x) * tables.crowdSize.y * tables.crowdSize.z, 0u);
+  shaderio::HairBuffers b{};
+  b.strands          = tables.strands.data();
+  b.points           = tables.points.data();
+  b.x                = at.data();
+  b.crowded          = crowded.data();
+  b.step.crowdOrigin = tables.crowdOrigin;
+  b.step.crowdSize   = {tables.crowdSize, 1u};
+  for(uint32_t i = 0; i < uint32_t(at.size()); i++)
+    shaderio::hairCrowdAdd(&b, i);
+  double sum = 0.0;
+  for(size_t i = 0; i < at.size(); i++)
+  {
+    shaderio::float3 more{};
+    sum += tables.points[i].rest.z = shaderio::hairCrowdAt(&b, b.step, glm::vec3(at[i]), more);
+  }
+  // one that hangs by itself has room for some more than its own before it is pressed
+  const float few = 0.5f * float(sum / double(at.size()));
+  for(shaderio::HairPoint& p : tables.points)
+    p.rest.z = std::max(p.rest.z, few);
 }
 
 struct HairSim

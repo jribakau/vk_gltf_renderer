@@ -289,9 +289,9 @@ public:
   {
     std::shared_ptr<const HairTables> tables;  // as uploaded
     std::shared_ptr<const HairField>  field;
-    BufferHandle strands, points, x, prev, last, target, was, drawn, cageMap, cageAlong, cageLead, cageShare, posed, out, field1, turn, buffers;
+    BufferHandle strands, points, x, prev, last, target, was, drawn, cageMap, cageAlong, cageLead, cageShare, posed, out, field1, turn, crowded, buffers;
     shaderio::HairBuffers layout{};  // what `buffers` holds, its addresses included
-    uint32_t              strandCount = 0, simulated = 0, pointCount = 0, cageCount = 0;
+    uint32_t              strandCount = 0, simulated = 0, pointCount = 0, cageCount = 0, crowdNodes = 0;
     bool                  start = true;  // its state starts from the targets at the next step
     // the fixed small steps' clock: what a frame has gone on past the last small step, s
     double   behind = 0;

@@ -774,7 +774,14 @@ void Residency::refineChains(std::span<const RefineRun> runs)
     if(run.posedBy && run.hair)
     {
       const HairGpu& hair = *run.hair;
+      const bool     crowd = hair.layout.step.crowdSize.w != 0u;  // its strands press each other apart
       m_gpu.dispatchHair(0, hair.pointCount, hair.buffers);
+      if(crowd)
+      {
+        m_gpu.dispatchHair(4, hair.crowdNodes, hair.buffers);
+        m_gpu.barrier(GpuBarrier::eComputeToCompute);
+        m_gpu.dispatchHair(5, hair.pointCount, hair.buffers);
+      }
       m_gpu.barrier(GpuBarrier::eComputeToCompute);
       m_gpu.dispatchHair(1, hair.simulated, hair.buffers);
       m_gpu.barrier(GpuBarrier::eComputeToCompute);
@@ -4329,7 +4336,7 @@ void Residency::reportHairProbe()
 void Residency::retireHair(HairGpu& hair)
 {
   for(BufferHandle* b : {&hair.strands, &hair.points, &hair.x, &hair.prev, &hair.last, &hair.target, &hair.was, &hair.drawn, &hair.cageMap,
-                         &hair.cageAlong, &hair.cageLead, &hair.cageShare, &hair.posed, &hair.out, &hair.field1, &hair.turn, &hair.buffers})
+                         &hair.cageAlong, &hair.cageLead, &hair.cageShare, &hair.posed, &hair.out, &hair.field1, &hair.turn, &hair.crowded, &hair.buffers})
     retireBuffer(*b);
   hair = {};
 }
@@ -4389,6 +4396,9 @@ void Residency::syncHairs(RetainedScene& scene, SyncResult& result)
       make(hair.posed, uint64_t(cageCount) * sizeof(glm::vec3), "hair targets");
       make(hair.out, uint64_t(cageCount) * sizeof(glm::vec3), "hair drawn");
       make(hair.buffers, sizeof(shaderio::HairBuffers), "hair buffers");
+      hair.crowdNodes = t.crowdSize.x * t.crowdSize.y * t.crowdSize.z;
+      if(hair.crowdNodes > 0u)
+        make(hair.crowded, uint64_t(hair.crowdNodes) * sizeof(uint32_t), "hair crowd");
       // the first of them have the numbers of those that are simulated: pass 1 has a thread for each
       std::vector<shaderio::HairStrand> strands = t.strands;
       hair.simulated                            = 0;
@@ -4463,7 +4473,7 @@ void Residency::syncHairs(RetainedScene& scene, SyncResult& result)
     (void)layout;
     // what its passes read this frame, uploaded by syncDeforms if its drawer runs: a step asked, or (a pose,
     // a dial ran it) none, the state drawn as it stands
-    const shaderio::HairFrame frame = hairFrame(step, hair.steps, hair.share, hair.start, asked, hair.field && hair.field1 ? hair.field.get() : nullptr);
+    const shaderio::HairFrame frame = hairFrame(step, hair.steps, hair.share, hair.start, asked, hair.field && hair.field1 ? hair.field.get() : nullptr, *hair.tables);
     const auto at = [&](BufferHandle b) { return b ? m_gpu.bufferAddress(b) : 0; };
     shaderio::HairBuffers& l = hair.layout;
     l.strands   = reinterpret_cast<shaderio::HairStrand*>(at(hair.strands));
@@ -4479,6 +4489,7 @@ void Residency::syncHairs(RetainedScene& scene, SyncResult& result)
     l.cageLead  = reinterpret_cast<glm::uvec4*>(at(hair.cageLead));
     l.cageShare = reinterpret_cast<glm::vec4*>(at(hair.cageShare));
     l.turn      = reinterpret_cast<glm::vec4*>(at(hair.turn));
+    l.crowded   = reinterpret_cast<uint32_t*>(at(hair.crowded));
     l.posed     = reinterpret_cast<glm::vec3*>(at(hair.posed));
     l.out       = reinterpret_cast<glm::vec3*>(at(hair.out));
     l.field     = reinterpret_cast<float*>(at(hair.field1));
@@ -5351,7 +5362,7 @@ MemoryLedger Residency::ledger() const
   {
     uint64_t held = 0;
     for(BufferHandle b : {hair.strands, hair.points, hair.x, hair.prev, hair.last, hair.target, hair.was, hair.drawn, hair.cageMap, hair.cageAlong,
-                          hair.cageLead, hair.cageShare, hair.posed, hair.out, hair.field1, hair.turn, hair.buffers})
+                          hair.cageLead, hair.cageShare, hair.posed, hair.out, hair.field1, hair.turn, hair.crowded, hair.buffers})
       held += bytes(b);
     if(const auto entry = entryOf.find(key.second); entry != entryOf.end())
       out.meshes[entry->second].bytes.working += held;

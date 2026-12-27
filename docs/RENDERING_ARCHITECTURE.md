@@ -116,7 +116,7 @@ that traces, or with no frame traced when the still is complete, `PathTracer::ta
 sync after that lets the edit through. With the optimal shader on, the full build, every feature
 compiled in, draws while the scene's variant builds, `PathTracer::chooseOptimalStandIn`, so an edit is
 held only where that build isn't at hand); the images those need, decoded in one batch; vertex edits uploaded and their
-BLASes refit; dynamic hair's tables, grid and step (`syncHairs`); the deform passes (a hair's three compute
+BLASes refit; dynamic hair's tables, grid and step (`syncHairs`); the deform passes (a hair's compute
 passes between its cage's skin and its refinement, `refineChains`); capacity grown; material rows and spans; the
 render-node and prim rows and the TLAS (always built again, never updated); the motion tables; IES profiles, the materials' water
 (`scene_water.*`), lights and the emissive table; the scene descriptor; then a transfer-to-shader

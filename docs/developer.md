@@ -1150,6 +1150,12 @@ is across (`HairStep::air`, with gusts whose phases differ a strand), and a stra
 (`HairBuffers::turn`) and is kept out of the colliders itself. What a step asks for is laid out in one place for the graphics card
 and for a test's processor, `rs::hairFrame`.
 
+Its strands press each other apart where they are more crowded than on the pose (`HairStep::crowd`; 0 skips it and its passes).
+No strand looks for its neighbours: once a frame two more passes add the length of strand about each node of a coarse grid
+round the pose (`hairCrowdClear`, `hairCrowdAdd`), and each small step reads there how crowded a point's place is and which
+way that grows (`hairCrowdPush`). The grid is in the mesh's space, so it moves with the head, and `rs::hairCrowdOf` makes it
+with each point's own crowding on the pose, below which nothing pushes: on its pose a hair is left as it is.
+
 What crosses each frame is small: the CPU makes a hair's tables once (`hair::Dynamic::gpuTables`: strands,
 leads and shares, simulated points), the colliders' distance grid in the hair's mesh's space when their bones
 move (baked on the pool, uploaded as a buffer), and a step: the frame's seconds, the figure's move as a carry,
