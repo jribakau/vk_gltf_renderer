@@ -1308,7 +1308,9 @@ made of, in the fragment itself: no pass blurs the picture. `rasterPeople` leave
   comes through where the skin is thin. How thick it is and how sharply it curves is the volume's thickness map, green
   and red. A skin without that map curves like a head and lets nothing through.
 - **An eye** is one mesh with a clear coat over it. The same map says how deep the iris lies, so it is seen refracted,
-  and where the cornea is, whose bulge is worked out and is not in the mesh.
+  and where the cornea is, whose bulge is worked out and is not in the mesh. Lids are too near for the half-resolution
+  occlusion pass, so an eye traces its own shade and shadows. A lamp's glint is kept from sliding under the upper lid
+  (`eyeGlint`): for the look of it, the path tracer has none there.
 - **Hair** is lit by the path tracer's fibre, the mean of it across a strand
   ([`shaders/hair_shade.h.slang`](../shaders/hair_shade.h.slang), tested against the fibre itself): strands are
   thinner than a pixel, and one place across each would glitter. What the strands take from each other of the light

@@ -18,6 +18,8 @@
 // How sharply a surface curves that is 1 in the red of its thickness map (tools/metahuman/skin-maps.mjs), one over metres
 static const float SKIN_CURVES = 200.0;
 static const float SKIN_HEAD_CURVES = 14.0;
+// How large the bumps of a normal map are on skin without that map, in metres: a simpler model, whose wrinkles are in it
+static const float SKIN_WRINKLES = 0.01;
 
 struct RasterSkin
 {
@@ -43,13 +45,14 @@ RasterSkin rasterSkin(GltfShadeMaterial material, PbrMaterial mat, HitState hit)
     return skin;
   // green is how thick it is (KHR_materials_volume), red how much it curves; with no such map as thick as light
   // needs to be stopped, and as round as a head
-  float2 baked = float2(SKIN_HEAD_CURVES / SKIN_CURVES, 1.0);
-  if(isTexturePresent(material.thicknessTexture))
+  float2     baked  = float2(SKIN_HEAD_CURVES / SKIN_CURVES, 1.0);
+  const bool mapped = isTexturePresent(material.thicknessTexture);
+  if(mapped)
     baked = getTexture(allImages, allSamplers, pushConst.gltfScene->textureInfos[material.thicknessTexture], hit.uv, 0.0).rg;
   const float3 A = clamp(mat.baseColor, float3(1e-3), float3(0.999));
   skin.rate      = skinSpreadRate(faceOnSingleScatterAlbedo(A), material.scatterDistance);
   skin.angle     = skinAngle(skin.rate, baked.x * SKIN_CURVES);
-  skin.soft      = skinSoftening(material.scatterDistance, PREVIEW_BUMP_SCALE);
+  skin.soft      = skinSoftening(material.scatterDistance, mapped ? PREVIEW_BUMP_SCALE : SKIN_WRINKLES);
   skin.thickness = material.thicknessFactor * baked.y;
   // (no thickness known, or all the map holds: too thick for any light)
   if(material.thicknessFactor > 0.0 && baked.y < 0.99)
@@ -145,19 +148,77 @@ bool isRasterEye(GltfShadeMaterial material)
          && isTexturePresent(material.thicknessTexture);
 }
 
-// Where on its picture the eye is seen, through the cornea: the iris stays behind as one looks round it. The
-// mesh's bitangent goes to smaller v. `cornea`: the normal of what it is seen through, which the mesh, a plain ball,
-// has not; it is what catches the light.
-float2 eyeSeenAt(GltfShadeMaterial material, HitState hit, float3 V, out float3 cornea)
+struct RasterEye
 {
+  bool   on;
+  float3 cornea;  // the normal of what it is seen through, which the mesh, a plain ball, has not; it catches the light
+  float3 gaze;    // where it looks
+  float3 up;      // ... and what is up to it
+};
+
+// Where on its picture the eye is seen (`hit.uv`), through the cornea: the iris stays behind as one looks round it.
+// The mesh's bitangent goes to smaller v.
+RasterEye rasterEye(GltfShadeMaterial material, inout HitState hit, float3 V)
+{
+  RasterEye eye = {};
+  eye.on        = pushConst.frameInfo.rasterPeople > 0 && isRasterEye(material);
+  eye.cornea    = hit.nrm;
+  if(!eye.on)
+    return eye;
   const float2 depth  = getTexture(allImages, allSamplers, pushConst.gltfScene->textureInfos[material.thicknessTexture], hit.uv, 0.0).rg;
   const float3 across = hit.tangent * hit.frameSign;
-  const float3 up     = -hit.bitangent * hit.frameSign;
+  const float3 down   = -hit.bitangent * hit.frameSign;  // to greater v
   const float2 off    = (hit.uv[0] - 0.5) / max(hit.texelDensity, 1e-3);
-  cornea              = normalize(hit.nrm + (across * off.x + up * off.y) * (depth.x * (1.0 / CORNEA_ROUND - 1.0 / EYE_ROUND)));
-  const float3 in_    = refract(-V, cornea, 1.0 / EYE_IOR);
+  const float3 out_   = across * off.x + down * off.y;
+  eye.cornea          = normalize(hit.nrm + out_ * (depth.x * (1.0 / CORNEA_ROUND - 1.0 / EYE_ROUND)));
+  eye.gaze            = normalize(hit.nrm - out_ / EYE_ROUND);
+  eye.up              = normalize(eye.gaze * dot(down, eye.gaze) - down);
+  const float3 in_    = refract(-V, eye.cornea, 1.0 / EYE_IOR);
   const float3 over   = (in_ + hit.nrm * dot(-in_, hit.nrm)) * (material.thicknessFactor * depth.y / max(-dot(in_, hit.nrm), 0.3));
-  return hit.uv[0] + float2(dot(over, across), dot(over, up)) * hit.texelDensity;
+  hit.uv[0] += float2(dot(over, across), dot(over, down)) * hit.texelDensity;
+  return eye;
+}
+
+// What her lids and lashes leave of the matt light on an eye, and what they, being skin, send on of the rest. They are
+// millimetres off, too near for the occlusion pass, so an eye has rays of its own.
+static const float3 LIDS_SEND = float3(0.3, 0.12, 0.07);
+float3 eyeShade(HitState hit, float2 pixel)
+{
+  float open = 0.5;
+  if(pushConst.frameInfo.rasterPeople > 1 && pushConst.aoRays > 0)
+    open = rayTracedOcclusion(hit, hit.nrm, 0.03, pixel, pushConst.aoRays);
+  return lerp(LIDS_SEND, float3(1.0), open);
+}
+
+// The glint of a lamp of `lux` along `L` on the cornea, `coat` its GGX alpha. Lamps hang high, and their glint
+// would be under the lid most of the time, or in the corner of the eye, which leaves an eye dead. It is kept on the
+// iris, as an eye light does on a film set: where it is, how large and how bright are else the lamp's.
+static const float EYE_GLINT_UP    = 0.33;  // the sine of how far over the middle of the iris
+static const float EYE_GLINT_ASIDE = 0.45;  // ... and beside it
+float3 eyeGlint(RasterEye eye, float3 V, float3 L, float3 lux, float coat, float lightSinAlpha)
+{
+  const float before = smoothstep(-0.1, 0.25, dot(L, eye.gaze));
+  if(before <= 0.0)
+    return float3(0.0);
+  float3      H     = normalize(L + V);
+  const float VdotH = clampedDot(V, H);
+  const float3 aside = cross(eye.gaze, eye.up);
+  const float  over  = dot(H, eye.up), by = dot(H, aside);
+  H                  = normalize(H - eye.up * max(over - EYE_GLINT_UP, 0.0) - aside * (by - clamp(by, -EYE_GLINT_ASIDE, EYE_GLINT_ASIDE)));
+  const float a     = sphereLightAlpha(max(coat, 0.03), lightSinAlpha, VdotH);
+  const float F     = schlickFresnel(0.025, 1.0, VdotH);
+  return lux * (before * F * D_GGX(clampedDot(eye.cornea, H), a) * 0.25 / max(VdotH, 0.3));
+}
+
+// How much of a lamp gets to the cornea: past her brow and lashes, which are before the eye and not on it
+float eyeGlintLit(RasterEye eye, int place, int lightIndex, GltfLight light, HitState hit, float2 pixel, RasterOcclusion occ, float lit)
+{
+  if(pushConst.frameInfo.rasterPeople < 2)
+    return lit;
+  HitState from  = hit;
+  from.pos       = hit.pos + eye.gaze * 0.02;
+  from.shadowPos = from.pos;
+  return lightShadow(place, lightIndex, light, from, eye.gaze, pixel, float2(0.0), false, occ, false);
 }
 
 // How much of what an eye mirrors along `r` is not her own lids and lashes: they are over it and under it, and the

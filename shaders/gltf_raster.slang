@@ -673,18 +673,16 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 
   HitState hit = getHitState(renderPrimitive, BARYCENTRICS(), renderNode.worldToObject, renderNode.objectToWorld,
                              primitiveID, worldRayDirection);
-  const bool eye    = pushConst.frameInfo.rasterPeople > 0 && isRasterEye(material);
-  float3     cornea = hit.nrm;
-  if(eye)
-    hit.uv[0] = eyeSeenAt(material, hit, -worldRayDirection, cornea);
+  const RasterEye eye = rasterEye(material, hit, -worldRayDirection);
 
   // Evaluate the material at the hit point
   MeshState mesh          = MeshState(hit.nrm, hit.tangent, hit.bitangent, hit.geonrm, hit.uv, false, 0.0f);
   mesh.baseColorVertexMul = hit.color;
   mesh.masks              = hit.masks;
   PbrMaterial pbrMat      = evaluateMaterial(material, mesh, allImages, allSamplers, pushConst.gltfScene->textureInfos);
-  if(eye)
-    pbrMat.Nc = cornea;  // (it is smooth: the picture's bumps are the white's)
+  const float eyeCoat = steadyRoughness(float2(pbrMat.clearcoatRoughness * pbrMat.clearcoatRoughness), eye.cornea).x;
+  if(eye.on)
+    pbrMat.Nc = eye.cornea;  // (it is smooth: the picture's bumps are the white's)
   pbrMat.roughness = steadyRoughness(pbrMat.roughness, pbrMat.N);
 
   output.color.xyz = pbrMat.baseColor;
@@ -854,8 +852,10 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       traced = rayTracedOcclusion(hit, pbrMat.N, AO_RADIUS_SURFACE, input.position.xy, pushConst.aoRays);
     const float  ao        = pbrMat.occlusion * traced;
     // (the gathered light's rays have met what is about: only the map's finer hollows are left)
-    const float3 diffuseAO = aoMultiBounce(ibl.gathered ? pbrMat.occlusion : ao, pbrMat.baseColor);
-    const float  specAO    = specularOcclusion(saturate(dot(pbrMat.N, V)), ao, pbrMat.roughness.y) * (eye ? eyeOpen(hit, reflect(-V, cornea)) : 1.0);
+    float3 diffuseAO = aoMultiBounce(ibl.gathered ? pbrMat.occlusion : ao, pbrMat.baseColor);
+    if(eye.on)
+      diffuseAO = eyeShade(hit, input.position.xy);
+    const float  specAO    = specularOcclusion(saturate(dot(pbrMat.N, V)), ao, pbrMat.roughness.y) * (eye.on ? eyeOpen(hit, reflect(-V, eye.cornea)) : 1.0);
 
     if(isHair)
       contribution += hairAbout(hair, V, ibl, hairOpen);
@@ -893,6 +893,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // The lights that reach the fragment's cluster (LightClusters::cmdBuild). One past the scene's when the
   // sky supplies its own sun, matching the path tracer's punctualLightCount(): makeSkySunLight()'s.
   const float3 undirected   = contribution;  // for the view of the lamps' own
+  const bool   ownShadows   = eye.on && pushConst.frameInfo.rasterPeople > 1;  // (her lids' are finer than the pass's)
+  if(eye.on)
+    pbrMat.clearcoat = 0.0;  // the lamps' glints are eyeGlint()'s
   uint*        clusterRow   = pushConst.lightClusters + cluster * LC_STRIDE;
   const int    clusterCount = int(clusterRow[0]);
   for(int k = 0; k < clusterCount; k++)
@@ -912,7 +915,11 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       if(!(seen.light > 0.0))
         continue;
       const GltfLight unused = {};
-      const float3    lux    = glow.radiance * (share * seen.light * lightShadow(k, i, unused, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion, occ));
+      const float     lit    = lightShadow(k, i, unused, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion && !ownShadows, occ);
+      if(eye.on)
+        contribution += eyeGlint(eye, V, seen.dir, glow.radiance * (share * seen.light), eyeCoat, seen.sinAlpha)
+                        * eyeGlintLit(eye, k, i, unused, hit, input.position.xy, occ, lit);
+      const float3 lux = glow.radiance * (share * seen.light * lit);
       if(all(lux == 0.0))
         continue;
       const float3 toGlow = seen.dir * max(distance(glow.center, hit.pos), 1e-3);
@@ -942,7 +949,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     // that lets light through is lit from behind too: hand it a normal facing the light, as the
     // path tracer does, and the BSDF's lobes decide (the reflection ones clamp N.L to 0).
     float3 cullNormal = pbrMat.N;
-    if(pbrMat.diffuseTransmissionFactor > 0.0 || pbrMat.transmission > 0.0 || isHair || skin.on)
+    if(pbrMat.diffuseTransmissionFactor > 0.0 || pbrMat.transmission > 0.0 || isHair || skin.on || eye.on)
       cullNormal = light.type == LightType::eLightTypeDirectional ? -light.direction : normalize(light.position - hit.pos);
     LightContrib contrib = singleLightContribution(light, hit.pos, cullNormal);
     contrib.intensity *= evalIesFactor(pushConst.gltfScene, light, hit.pos);  // EXT_lights_ies
@@ -959,7 +966,13 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       continue;
     }
     // (no ray for hair: it would end at the next strand, and light goes on from strand to strand)
-    contrib.intensity *= lightShadow(k, i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion, occ, !isHair);
+    const float lit = lightShadow(k, i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion && !ownShadows, occ, !isHair);
+    if(eye.on)
+      contribution += eyeGlint(eye, V, -contrib.incidentVector, contrib.intensity, eyeCoat,
+                               light.type == LightType::eLightTypeDirectional ? sin(0.5 * light.angularSizeOrInvRange) :
+                                                                                min(light.radius / max(contrib.distance, 1e-6), 1.0))
+                      * eyeGlintLit(eye, k, i, light, hit, input.position.xy, occ, lit);
+    contrib.intensity *= lit;
     if(all(contrib.intensity == 0.0))
       continue;
     if(isHair)
