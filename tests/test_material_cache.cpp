@@ -248,9 +248,9 @@ TEST(MaterialCache, EveryFieldOfAMaterialReachesItsRow)
   EXPECT_EQ(row.nrMask, glm::vec4(0.1f, 0.2f, 0.3f, 0.4f));
   EXPECT_EQ(row.unlit, 1);
 
-  // each map's info is the one its row names, by the texture it was given; the occlusion and thickness
-  // maps are none, as nothing samples them (audit 11-16)
-  ASSERT_EQ(infos.size(), 28u);
+  // each map's info is the one its row names, by the texture it was given; the occlusion map is none, as
+  // nothing samples it (audit 11-16)
+  ASSERT_EQ(infos.size(), 29u);
   const auto textureOf = [&](uint16_t at) { return infos[at].index; };
   EXPECT_EQ(textureOf(row.emissiveTexture), 1);
   EXPECT_EQ(textureOf(row.normalTexture), 2);
@@ -258,7 +258,7 @@ TEST(MaterialCache, EveryFieldOfAMaterialReachesItsRow)
   EXPECT_EQ(textureOf(row.pbrMetallicRoughnessTexture), 4);
   EXPECT_EQ(row.occlusionTexture, 0);
   EXPECT_EQ(textureOf(row.transmissionTexture), 6);
-  EXPECT_EQ(row.thicknessTexture, 0);
+  EXPECT_EQ(textureOf(row.thicknessTexture), 7);
   EXPECT_EQ(textureOf(row.clearcoatRoughnessTexture), 8);
   EXPECT_EQ(textureOf(row.clearcoatTexture), 9);
   EXPECT_EQ(textureOf(row.clearcoatNormalTexture), 10);
