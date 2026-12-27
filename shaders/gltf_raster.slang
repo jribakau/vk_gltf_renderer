@@ -587,8 +587,12 @@ float3 getIBLVolumeRefraction(float3   n,
 //
 // A strand is thinner than a pixel from any distance people are looked at from, and a pixel meets so thin a triangle
 // here and there: a row of dots, others with every frame. So one is drawn no thinner than
-// SceneFrameInfo::rasterHairWidth pixels, facing the eye, and shows in as many of the pixels it covers as it would fill
-// by its own width, others every frame. DLSS makes a faint, even line of that.
+// SceneFrameInfo::rasterHairWidth pixels, facing the eye: an unbroken line, which DLSS follows. Far off that would make
+// too much of it, so there it shows in fewer of the pixels it covers, others every frame, by what its own width fills
+// of them. That counts for more than it is: a strand here stands for several of a real head's, and where few of its
+// pixels are drawn at a time DLSS leaves specks of one that moves.
+static const float kHairFills = 8.0;
+
 struct HairRibbon
 {
   float3 shift = float3(0.0);  // how far to move the vertex, in the world
@@ -632,7 +636,7 @@ HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
   const float drawn = max(half_, 0.5 * least * pixel);
   const float edge  = uv.x < 0.5 ? -1.0 : 1.0;
   ribbon.shift      = (normalize(side) * drawn - across * own) * edge;
-  ribbon.share      = half_ / max(drawn, 1e-9);
+  ribbon.share      = min(1.0, kHairFills * half_ / max(drawn, 1e-9));
 #endif
   return ribbon;
 }

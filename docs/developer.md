@@ -1330,9 +1330,9 @@ is opaque, says how rough it is there. The path tracer has neither.
   thinner than a pixel, and one place across each would glitter. What the strands take from each other of the light
   about them is an estimate, and that light is the probes'.
 - **A strand is drawn no thinner than `rasterHairWidth` pixels** where its material says how wide it is and DLSS runs
-  (`widenedHair`, [`shaders/gltf_raster.slang`](../shaders/gltf_raster.slang)): its ribbon turned to the eye and widened, and
-  the share it is widened by left out, in other pixels every frame. As thin as it is, it would break up into dots that
-  no temporal filter can follow; DLSS makes an even line of this. The shadow map, the rays and the path tracer keep its
+  (`widenedHair`, [`shaders/gltf_raster.slang`](../shaders/gltf_raster.slang)): its ribbon turned to the eye and widened. As thin
+  as it is, it would break up into dots that no temporal filter can follow. Far off, where it is widened the most, it is
+  left out of some of its pixels, others every frame, so that the hair doesn't thicken with distance. The shadow map, the rays and the path tracer keep its
   own width. After DLSS, `HairBlur` ([`src/hair_blur.hpp`](../src/hair_blur.hpp)) softens the hair alone by less than a
   pixel (`rasterHairBlur`), where the prepass's motion image says that hair is. Each is off at 0.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.

@@ -665,8 +665,7 @@ struct SceneFrameInfo
   // ... and how it shades people, skin, eyes and hair: 0 as any other surface, 1 by what they are made of, 2 with
   // rays of their own for the shadows on them (raster_character.h.slang)
   int    rasterPeople = 2;
-  // ... and the least width that a strand of hair is drawn at, in pixels: one thinner than that shows in fewer of them
-  // instead (gltf_raster.slang, widenedHair). 0 where nothing adds the frames up: strands as thin as they are
+  // ... and the least width that a strand of hair is drawn at, in pixels (gltf_raster.slang, widenedHair). 0 where nothing adds the frames up: strands as thin as they are
   float  rasterHairWidth = 0.0F;
 };
 

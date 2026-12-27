@@ -158,8 +158,8 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                          "them, and for the sun's near the eye:2]"},
                 &m_people, Persist::eNo, 0, 2);
   settings->add({.name = "rasterHairWidth",
-                 .help = "Rasterizer: the least width a strand of hair is drawn at with DLSS, in pixels: one thinner than that "
-                         "shows in fewer of them instead of breaking up into dots (0 = as thin as it is)"},
+                 .help = "Rasterizer: the least width a strand of hair is drawn at with DLSS, in pixels: as thin as it is it "
+                         "breaks up into dots (0 = as thin as it is)"},
                 &m_hairWidth, Persist::eNo, 0.0F, 4.0F);
   m_giProbes.registerParameters(settings);
   settings->add(

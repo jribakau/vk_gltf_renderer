@@ -59,7 +59,7 @@ public:
 private:
   void ensureTarget(VkCommandBuffer cmd, VkExtent2D size);
 
-  float m_amount = 0.5f;
+  float m_amount = 1.0f;
 
   VkDevice                    m_device           = VK_NULL_HANDLE;
   nvvk::ResourceAllocator*    m_alloc            = nullptr;
