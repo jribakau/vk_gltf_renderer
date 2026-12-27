@@ -278,6 +278,21 @@ size_t GltfRenderer::texturesLeft() const
   return m_resources.retainedGpu ? m_resources.retainedGpu->residency().queuedDecodes() : 0;
 }
 
+void GltfRenderer::setMaterialAnisotropy(float ratio)
+{
+  if(!m_samplerAnisotropy || ratio == m_materialAnisotropy)
+    return;
+  m_materialAnisotropy = ratio;
+  if(!m_resources.retainedGpu && !m_resources.retainedSpare)
+    return;
+  // The old samplers must outlive every draw that uses them.
+  vkQueueWaitIdle(m_app->getQueue(0).queue);
+  for(rs::RetainedSceneVk* scene : {m_resources.retainedGpu.get(), m_resources.retainedSpare.get()})
+    if(scene)
+      scene->setMaterialAnisotropy(ratio);
+  resetFrame();
+}
+
 void GltfRenderer::replaceHostScene()
 {
   rs::RetainedScene& store = hostScene();

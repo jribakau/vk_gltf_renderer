@@ -425,7 +425,9 @@ Because the flag depends on the decoded image format, images are made **before**
 the material cache bakes the per-texture sampler slot and format flags (`TextureSlotTable`) into `GltfTextureInfo`.
 
 A host can request anisotropic filtering for trilinear material maps through
-`RendererRunInfo::materialAnisotropy`. The renderer checks the enabled device feature and the
+`RendererRunInfo::materialAnisotropy`. A live change through `GltfRenderer::setMaterialAnisotropy`
+waits for drawing to finish and updates sampler slots in place, keeping images resident.
+The renderer checks the enabled device feature and the
 backend caps the request at the device limit. `gltfSamplerCreateInfo` preserves explicit nearest
 filters. This leaves raster mip bias, shadow samplers and post-processing samplers unchanged.
 

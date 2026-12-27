@@ -111,7 +111,8 @@ VulkanGpuBackend::VulkanGpuBackend(const Info& info)
   VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
   VkPhysicalDeviceProperties2 props{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &asProps};
   vkGetPhysicalDeviceProperties2(info.physicalDevice, &props);
-  m_info.materialAnisotropy = std::min(info.materialAnisotropy, props.properties.limits.maxSamplerAnisotropy);
+  m_maxAnisotropy = props.properties.limits.maxSamplerAnisotropy;
+  setMaterialAnisotropy(info.materialAnisotropy);
   m_scratchAlignment = std::max<VkDeviceSize>(asProps.minAccelerationStructureScratchOffsetAlignment, 1);
   m_msPerTick        = double(props.properties.limits.timestampPeriod) * 1e-6;
   m_decodes          = std::make_unique<ImageDecodePool>(
@@ -952,6 +953,11 @@ void VulkanGpuBackend::writeTextureDescriptor(uint32_t slot, ImageHandle handle)
     m_slotImage[slot] = shown;
     m_imageSlots[shown]++;
   }
+}
+
+void VulkanGpuBackend::setMaterialAnisotropy(float ratio)
+{
+  m_info.materialAnisotropy = std::clamp(ratio, 1.0F, m_maxAnisotropy);
 }
 
 void VulkanGpuBackend::writeSamplerDescriptor(uint32_t slot, const GpuSamplerDesc& desc)

@@ -5266,6 +5266,16 @@ ImageHandle Residency::image(TextureId texture, bool srgb) const
   return it == m_images.end() ? ImageHandle{} : it->second.image;
 }
 
+void Residency::refreshSamplers()
+{
+  m_gpu.writeSamplerDescriptor(0, {});
+  for(const auto& [key, use] : m_samplerSlots)
+  {
+    const auto& [mag, min, s, t] = key;
+    m_gpu.writeSamplerDescriptor(use.slot, {mag, min, s, t});
+  }
+}
+
 int32_t Residency::samplerSlot(const GpuSamplerDesc& sampler) const
 {
   auto it = m_samplerSlots.find(keyOf(sampler));

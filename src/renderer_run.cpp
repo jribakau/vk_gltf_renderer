@@ -573,7 +573,10 @@ int runRenderer(int argc, char** argv, const RendererRunInfo& info)
 #endif
 
   if(vkContext.getPhysicalDeviceFeatures().samplerAnisotropy)
+  {
+    elemGltfRenderer->enableSamplerAnisotropy();
     elemGltfRenderer->setMaterialAnisotropy(info.materialAnisotropy);
+  }
 
   // SER is optional. Some drivers fill VkPhysicalDeviceRayTracingInvocationReorderPropertiesEXT
   // even without exposing the extension, so the path tracer must not trust that alone.
