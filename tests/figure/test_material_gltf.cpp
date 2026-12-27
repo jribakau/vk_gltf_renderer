@@ -91,6 +91,8 @@ TEST(MaterialGltf, AFibreFromItsColourGoesThereAndBack)
   Material m;
   m.hair = Hair{.longitudinal = 0.3f, .azimuthal = 0.4f, .specular = 0.5f, .rootWidth = 0.03f, .tipWidth = 0.015f, .absorptionFromColor = true};
   EXPECT_TRUE(fromGltf(toGltf(m)) == m);
+  m.hair->strands = true;
+  EXPECT_TRUE(fromGltf(toGltf(m)) == m);
 }
 
 // Which lobes are present decides the shader's features, whatever their values

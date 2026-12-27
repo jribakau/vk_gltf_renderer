@@ -321,6 +321,7 @@ void populateShaderMaterial(shaderio::GltfShadeMaterial& dstMat, const fv::mat::
     dstMat.hairRootSigma    = rgb(hair.rootAbsorption);
     dstMat.hairTipSigma     = rgb(hair.tipAbsorption);
     dstMat.hairFromColor    = hair.absorptionFromColor ? 1.0f : 0.0f;
+    dstMat.hairStrands      = hair.strands ? 1.0f : 0.0f;
     if(hair.dye)
     {
       dstMat.hairDyed         = 1.0f;

@@ -438,7 +438,7 @@ struct GltfShadeMaterial
   float  hairSpecular      = 1.f;  // scales the reflecting orders; 1 is the fibre's Fresnel
   float3 hairRootSigma     = float3(0);
   float3 hairTipSigma      = float3(0);
-  // Hair cards: 1 takes each hit's absorption from its base colour instead of root and tip. The
+  // 1 takes each hit's absorption from its base colour instead of root and tip: hair cards, and strands (hairStrands). The
   // strand rotation's sine and cosine turn the UV tangent to across the strand as anisotropy does;
   // both 0, the strand is the UV bitangent.
   float hairFromColor   = 0;
@@ -453,7 +453,7 @@ struct GltfShadeMaterial
   float  hairMelaninMix   = 1;
   float  hairBlendBias    = 0.5f;
   float  hairBlendGain    = 0.5f;
-  float  hairDyePad       = 0;  // the row's size stays a multiple of 8, with no padding left unset
+  float  hairStrands      = 0;  // 1: hairFromColor's ribbons are a strand each, not cards painted with many
   // How wide a strand's ribbon is at its root and tip, in the mesh's units, UV.x going across it from 0 to 1; 0 where
   // that isn't known. The rasterizer draws no strand thinner than so many pixels by it (rasterHairWidth)
   float  hairRootWidth    = 0;

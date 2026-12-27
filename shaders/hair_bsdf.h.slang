@@ -326,9 +326,13 @@ float hairColorFit(float b)
   return 5.969F - 0.215F * b + 2.532F * b2 - 10.73F * b3 + 5.574F * b2 * b2 + 0.245F * b2 * b3;
 }
 
+// The darkest colour a strand's own is taken for (fv::mat::hairAbsorption's)
+static const float HAIR_BLACKEST = 0.001F;
+
 // The absorption that shows `color`: the fit inverted (Unreal's HairColorToAbsorption). Clamped to
 // [lo, hi], since painted root shading near black inverts to an absorption no light gets through, and
-// white to none at all. OmniHair's dye keeps its own wider range (hairDyedAbsorption).
+// white to none at all. That is a card's: strands (GltfShadeMaterial::hairStrands) and OmniHair's dye
+// (hairDyedAbsorption) are as black as they are said to be.
 float3 hairColorToAbsorption(float3 color, float b, float lo = 0.02F, float hi = 0.98F)
 {
   float3 l = log(clamp(color, float3(lo), float3(hi))) / hairColorFit(b);
@@ -352,7 +356,7 @@ float3 hairDyedAbsorption(GltfShadeMaterial mat, float along)
 {
   float3 color = lerp(mat.hairRootColor, mat.hairTipColor, hairBlend(along, mat.hairBlendBias, mat.hairBlendGain));
   // the dye's colours as OmniHairBase.mdl clamps them: a white tip is no absorption
-  return lerp(hairColorToAbsorption(color, mat.hairAzimuthal, 0.001F, 1.0F), mat.hairMelaninSigma, mat.hairMelaninMix);
+  return lerp(hairColorToAbsorption(color, mat.hairAzimuthal, HAIR_BLACKEST, 1.0F), mat.hairMelaninSigma, mat.hairMelaninMix);
 }
 
 // The colour a lock of these fibres shows (hairColorFit): what its multiply scattered light returns
@@ -406,7 +410,7 @@ bool makeHairHit(GltfShadeMaterial mat, float2 uv, float3 geoBitangent, float3 g
   across = normalize(across);
 
   float along = saturate(abs(uv.y - mat.hairRootV));
-  hair.sigma  = mat.hairFromColor > 0.0F ? hairColorToAbsorption(baseColor, mat.hairAzimuthal)
+  hair.sigma  = mat.hairFromColor > 0.0F ? hairColorToAbsorption(baseColor, mat.hairAzimuthal, mat.hairStrands > 0.0F ? HAIR_BLACKEST : 0.02F)
                 : mat.hairDyed > 0.0F    ? hairDyedAbsorption(mat, along)
                                          : lerp(mat.hairRootSigma, mat.hairTipSigma, along);
   hair.betaM     = mat.hairLongitudinal;

@@ -182,6 +182,28 @@ TEST(HairBsdf, TheLibrarysHairColourIsTheShaders)
   }
 }
 
+// A strand whose absorption is from its colour shows that colour, however black: raven hair held at a card's floor,
+// which keeps painted roots from stopping all light, let through more than three times the light and was grey in a lit room
+TEST(HairBsdf, ABlackStrandIsAsBlackAsItsDye)
+{
+  const float3      dye(0.00273f, 0.00212f, 0.00212f);
+  GltfShadeMaterial strand = {};
+  strand.hairFromColor     = 1.0f;
+  strand.hairAzimuthal     = 0.3f;
+  strand.hairLongitudinal  = 0.25f;
+  strand.hairSpecular      = 1.0f;
+  strand.hairStrands       = 1.0f;
+  GltfShadeMaterial card   = strand;
+  card.hairStrands         = 0.0f;
+  HairHit ofStrand, ofCard;
+  const float3 along(0, 1, 0), across(1, 0, 0), normal(0, 0, 1);
+  ASSERT_TRUE(makeHairHit(strand, float2(0.5f), along, across, 1.0f, normal, dye, ofStrand));
+  ASSERT_TRUE(makeHairHit(card, float2(0.5f), along, across, 1.0f, normal, dye, ofCard));
+  EXPECT_NEAR(hairLockColor(ofStrand).x, dye.x, 1e-5f);
+  EXPECT_NEAR(hairLockColor(ofStrand).y, dye.y, 1e-5f);
+  EXPECT_NEAR(hairLockColor(ofCard).y, 0.02f, 1e-4f);
+}
+
 // The rasterizer's strand (hair_shade.h.slang) against what it stands for: the fibre at every place across it
 TEST(HairShade, IsTheMeanAcrossTheFibre)
 {

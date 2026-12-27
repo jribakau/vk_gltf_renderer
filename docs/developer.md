@@ -1068,7 +1068,10 @@ already blended also fades its opacity there. The panel's roughness and specular
 in [`src/tinygltf_utils.hpp`](../src/tinygltf_utils.hpp). Card hair takes the fibre too
 (`hairFromColor`: each hit's absorption from the colour the card shows), its strand across the
 measured anisotropy rotation; a card's root is not known, so its strands keep the bitangent's way,
-which may tilt its highlights the wrong way along the strand, but one way on both faces. A glTF written for other tools keeps the old diffuse-transmission
+which may tilt its highlights the wrong way along the strand, but one way on both faces. A card's colour counts as no
+darker than 0.02, since shadows are painted at its roots, and that would let no light through. Strands that take theirs from their
+colour as well, so that they can differ, say that they are strands (`Hair::strands`, `hairStrands`) and are as black as it is.
+A glTF written for other tools keeps the old diffuse-transmission
 sheet, because they have no fibre BSDF. Gated like the detail layer (`MAT_EXT_HAIR`, `GLTF_USE_HAIR` from `SceneFeatureSet::eHair`).
 
 ### Strand hair the file only guides

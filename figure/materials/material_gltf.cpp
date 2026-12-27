@@ -419,6 +419,7 @@ Material fromGltf(const tinygltf::Material& g)
       read(v, "rootWidth", h.rootWidth);
       read(v, "tipWidth", h.tipWidth);
       read(v, "absorptionFromColor", h.absorptionFromColor);
+      read(v, "strands", h.strands);
       if(v.IsObject() && v.Has("strandRotation"))
       {
         float rotation = 0;
@@ -671,6 +672,8 @@ Json materialJson(const Material& m, const char* key)
       e["rootWidth"] = h.rootWidth;
       e["tipWidth"]  = h.tipWidth;
     }
+    if(h.strands)
+      e["strands"] = true;
     if(h.absorptionFromColor)
       e["absorptionFromColor"] = true;
     else

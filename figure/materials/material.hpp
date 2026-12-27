@@ -220,8 +220,12 @@ struct Hair
   float specular = 1;  // scales the reflecting orders
   // how wide a strand's ribbon is at its ends, in the mesh's units; 0: not known, or not a strand's ribbon
   float rootWidth = 0, tipWidth = 0;
-  // hair cards: the absorption from the colour each hit shows (Chiang's fit inverted), not root and tip
+  // the absorption from the colour each hit shows (Chiang's fit inverted), not root and tip: hair cards, and strands
+  // that differ in colour
   bool absorptionFromColor = false;
+  // each ribbon is one strand, with its root at rootV and as black as its colour says. A card, painted with many,
+  // has no root that is known, and shadows painted at its roots that would let no light through
+  bool strands = false;
   // the strand's direction: across it is the UV tangent turned by this angle (radians); unset, the
   // strand is the UV bitangent
   std::optional<float> strandRotation;

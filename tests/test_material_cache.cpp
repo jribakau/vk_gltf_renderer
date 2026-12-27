@@ -173,7 +173,7 @@ TEST(MaterialCache, EveryFieldOfAMaterialReachesItsRow)
   m.film                 = true;
   m.detail               = Detail{.weight = 0.5f, .roughness = 0.6f, .normalMap = slot(25), .weightMap = slot(26), .roughnessMap = slot(27)};
   m.detail->normalMap.scale = 0.2f;
-  m.hair                 = Hair{.longitudinal = 0.3f, .azimuthal = 0.4f, .rootAbsorption = {0.5f, 0.6f, 0.7f}, .tipAbsorption = {0.1f, 0.2f, 0.3f}, .rootFade = 0.06f, .rootV = 1, .specular = 0.5f, .strandRotation = 0.5f};
+  m.hair                 = Hair{.longitudinal = 0.3f, .azimuthal = 0.4f, .rootAbsorption = {0.5f, 0.6f, 0.7f}, .tipAbsorption = {0.1f, 0.2f, 0.3f}, .rootFade = 0.06f, .rootV = 1, .specular = 0.5f, .strands = true, .strandRotation = 0.5f};
   m.dlssNrMask           = Rgba{0.1f, 0.2f, 0.3f, 0.4f};
   m.unlit                = true;
 
@@ -243,6 +243,7 @@ TEST(MaterialCache, EveryFieldOfAMaterialReachesItsRow)
   EXPECT_FLOAT_EQ(row.hairSpecular, 0.5f);
   EXPECT_EQ(row.hairRootSigma, glm::vec3(0.5f, 0.6f, 0.7f));
   EXPECT_EQ(row.hairTipSigma, glm::vec3(0.1f, 0.2f, 0.3f));
+  EXPECT_EQ(row.hairStrands, 1.0f);
   EXPECT_FLOAT_EQ(row.hairStrandSin, glm::sin(0.5f));
   EXPECT_FLOAT_EQ(row.hairStrandCos, glm::cos(0.5f));
   EXPECT_EQ(row.nrMask, glm::vec4(0.1f, 0.2f, 0.3f, 0.4f));
@@ -311,6 +312,7 @@ TEST(MaterialCache, ALobeLeftOutPacksItsDefaults)
   EXPECT_EQ(row.nrMask, glm::vec4(1));
   EXPECT_EQ(row.pbrModel, shaderio::PbrModel::ePbrModelMetallicRoughness);
   EXPECT_EQ(row.hairFactor, 0.0f);
+  EXPECT_EQ(row.hairStrands, 0.0f);
 }
 
 TEST(MaterialCache, BuildResolvesSamplerIndexFromSlots)
