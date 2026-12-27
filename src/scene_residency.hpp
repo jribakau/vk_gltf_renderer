@@ -621,6 +621,7 @@ public:
   int32_t     textureSlot(TextureId texture, const GpuSamplerDesc& sampler, bool srgb) const;
   ImageHandle image(TextureId texture, bool srgb) const;
   int32_t     samplerSlot(const GpuSamplerDesc& sampler) const;
+  void        refreshSamplers();
   // what a material slot's row was converted from: its payload, and the slot table its texture
   // indices resolve through
   struct MaterialState

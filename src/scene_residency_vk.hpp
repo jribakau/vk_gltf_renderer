@@ -109,6 +109,7 @@ public:
   // The command buffer this frame's sync records into, until finish() records what is still queued
   void record(VkCommandBuffer cmd);
   void finish();
+  void setMaterialAnisotropy(float ratio);
   void setBlasScratchBudget(VkDeviceSize bytes) { m_info.blasScratchBudget = bytes; }
   // What retire() handed on run now, with the device idle: a scene replace, whose new scene shouldn't
   // be fitted around memory the old one is about to give back
@@ -256,6 +257,7 @@ private:
   static constexpr uint32_t kCompactQueries = 4096;  // BLASes waiting for their compacted size
 
   Info                                      m_info;
+  float                                     m_maxAnisotropy = 1.0F;
   VkDeviceSize                              m_scratchAlignment = 256;
   uint64_t                                  m_frame            = 0;
   uint64_t                                  m_nextHandle       = 1;
@@ -327,6 +329,12 @@ public:
   SyncResult sync(VkCommandBuffer cmd, RetainedScene& scene);
   // Starts the backend's next frame; once per rendered frame, before sync
   void beginFrame() { m_gpu.beginFrame(); }
+  // Only with the drawing queue idle.
+  void setMaterialAnisotropy(float ratio)
+  {
+    m_gpu.setMaterialAnisotropy(ratio);
+    m_residency.refreshSamplers();
+  }
   // blasScratchBudgetMB: the next batch regrows the scratch when it needs more
   void setBlasScratchBudget(VkDeviceSize bytes) { m_gpu.setBlasScratchBudget(bytes); }
   // textureGraceMB: the decoded images nothing samples that stay for the next replace or edit
