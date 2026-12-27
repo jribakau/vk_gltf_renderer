@@ -689,8 +689,11 @@ Json materialJson(const Material& m, const char* key)
         e["blendBias"]         = h.dye->bias;
         e["blendGain"]         = h.dye->gain;
       }
-      e["rootFade"]       = h.rootFade;
-      e["rootV"]          = h.rootV;
+    }
+    if(h.strands || !h.absorptionFromColor)  // (a card has no root that is known)
+    {
+      e["rootFade"] = h.rootFade;
+      e["rootV"]    = h.rootV;
     }
     if(h.strandRotation)
       e["strandRotation"] = *h.strandRotation;
