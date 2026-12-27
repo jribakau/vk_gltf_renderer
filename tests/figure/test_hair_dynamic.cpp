@@ -988,7 +988,7 @@ struct GpuHair
     b.cageAlong = cageAlong.data();
     b.cageLead  = cageLead.data();
     b.cageShare = cageShare.data();
-    b.unused    = nullptr;
+    b.turn      = nullptr;
     b.posed     = posed.data();
     b.out       = out.data();
     b.field     = nullptr;

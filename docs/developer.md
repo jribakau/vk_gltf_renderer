@@ -220,6 +220,7 @@ src/
 ├── present_hdr.hpp             # An HDR display's SDR white and peak, as the HDR output takes them (unit-tested)
 ├── hdr_output.cpp/hpp          # The frame an HDR display is shown (scRGB), and EXR exports' linear image
 ├── white_balance.cpp/hpp       # Auto white balance: the frame's light, and the white balance that makes it grey
+├── hair_blur.cpp/hpp           # The rasterizer's hair softened by less than a pixel after DLSS
 ├── lens.cpp/hpp                # A cheap wide lens on the tone mapper's input: barrel distortion and colour fringing
 ├── exposure_adapt.hpp          # The exposure adapting to the view: its meter's reading, curve and easing, a camera's
 │                               #   and play mode's eye's (unit-tested)
@@ -286,6 +287,8 @@ shaders/
 ├── hdr_output.slang            # HDR display output (tone map, overlays) and the EXR export's linear image
 ├── hdr_output.h.slang          # Its tone curve: Neutral with the display's peak, the others' shoulder opened (unit-tested)
 ├── hdr_output_io.h.slang       # Its bindings and push constant
+├── hair_blur.slang             # The hair blur: a pixel of hair mixed with those round it
+├── hair_blur_io.h.slang        # Its bindings and push constant
 ├── lens.slang                  # The lens pass: the rendered image bent and its colours split toward the corners
 ├── rain.slang                  # The rain pass: its light table, the drops culled and drawn
 ├── rain_shelter.slang          # The rain's shelter map: the first surface a drop meets, traced along the slant
@@ -1135,6 +1138,15 @@ along its leads made once with the tables (`GpuTables::cageLead`, `cageShare`: a
 leads' points each frame cost about 0.6 ms more GPU a frame on a 1.4M-point hair). The BLASes are refitted from it,
 built again every `reshapeGapFrames` while it moves and once as it comes to rest.
 
+**The free motion** (`HairStep::whole`, the game's; Figure Viewer doesn't ask for it): the same passes with other math
+(`hairStepWhole`, `hairFollowWhole`), so that a strand swings along all of its length and not mostly at its tip. The pull to the
+pose is firm only over the first centimetres from the root and less further along, and it weakens as a point gets away. What keeps
+a strand's shape is each span's bend against the span before it, in the frame that one has turned to. Speed is damped against the
+figure and not the world, whose move goes into every small step evenly (`hairMoveEach`), air drags at each span by how much of it
+is across (`HairStep::air`, with gusts whose phases differ a strand), and a strand that follows turns with its leads
+(`HairBuffers::turn`) and is kept out of the colliders itself. What a step asks for is laid out in one place for the graphics card
+and for a test's processor, `rs::hairFrame`.
+
 What crosses each frame is small: the CPU makes a hair's tables once (`hair::Dynamic::gpuTables`: strands,
 leads and shares, simulated points), the colliders' distance grid in the hair's mesh's space when their bones
 move (baked on the pool, uploaded as a buffer), and a step: the frame's seconds, the figure's move as a carry,
@@ -1300,7 +1312,7 @@ how many frames a pixel has added up, and the probes (`enum Visualization`). DLS
 show, so read their values with `dlssQuality` off.
 
 **People** ([`shaders/raster_character.h.slang`](../shaders/raster_character.h.slang)) are shaded by what they are
-made of, in the fragment itself: no pass blurs the picture. `rasterPeople` leaves out the rays they take, or all of it.
+made of, in the fragment itself: no pass blurs the picture, but for the hair (below). `rasterPeople` leaves out the rays they take, or all of it.
 Cloth with a sheen also lets the light behind it through its fuzz (`clothAbout`), and the alpha of a skin's vertices, which
 is opaque, says how rough it is there. The path tracer has neither.
 
@@ -1317,6 +1329,12 @@ is opaque, says how rough it is there. The path tracer has neither.
   ([`shaders/hair_shade.h.slang`](../shaders/hair_shade.h.slang), tested against the fibre itself): strands are
   thinner than a pixel, and one place across each would glitter. What the strands take from each other of the light
   about them is an estimate, and that light is the probes'.
+- **A strand is drawn no thinner than `rasterHairWidth` pixels** where its material says how wide it is and DLSS runs
+  (`widenedHair`, [`shaders/gltf_raster.slang`](../shaders/gltf_raster.slang)): its ribbon turned to the eye and widened, and
+  the share it is widened by left out, in other pixels every frame. As thin as it is, it would break up into dots that
+  no temporal filter can follow; DLSS makes an even line of this. The shadow map, the rays and the path tracer keep its
+  own width. After DLSS, `HairBlur` ([`src/hair_blur.hpp`](../src/hair_blur.hpp)) softens the hair alone by less than a
+  pixel (`rasterHairBlur`), where the prepass's motion image says that hair is. Each is off at 0.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
 - **A highlight is widened by how much the normal turns within a pixel** (`steadyRoughness`), on every surface.
 

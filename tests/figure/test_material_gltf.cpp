@@ -89,7 +89,7 @@ TEST(MaterialGltf, EveryFieldGoesThereAndBack)
 TEST(MaterialGltf, AFibreFromItsColourGoesThereAndBack)
 {
   Material m;
-  m.hair = Hair{.longitudinal = 0.3f, .azimuthal = 0.4f, .specular = 0.5f, .absorptionFromColor = true};
+  m.hair = Hair{.longitudinal = 0.3f, .azimuthal = 0.4f, .specular = 0.5f, .rootWidth = 0.03f, .tipWidth = 0.015f, .absorptionFromColor = true};
   EXPECT_TRUE(fromGltf(toGltf(m)) == m);
 }
 

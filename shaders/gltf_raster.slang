@@ -409,6 +409,7 @@ struct VertexOutput
   float4 currClipUnjit;  // Current-frame unjittered clip-space position
   float4 prevClipUnjit;  // Previous-frame unjittered clip-space position
 #endif
+  float  hairShare;  // of the pixels it covers, how many a strand of hair shows in (widenedHair); 1 for all else
 };
 
 // Define the final output of the fragment shader. Color attachments:
@@ -582,6 +583,70 @@ float3 getIBLVolumeRefraction(float3   n,
   return attenuatedColor * baseColor;
 }
 
+// ---------- Hair thinner than a pixel ----------
+//
+// A strand is thinner than a pixel from any distance people are looked at from, and a pixel meets so thin a triangle
+// here and there: a row of dots, others with every frame. So one is drawn no thinner than
+// SceneFrameInfo::rasterHairWidth pixels, facing the eye, and shows in as many of the pixels it covers as it would fill
+// by its own width, others every frame. DLSS makes a faint, even line of that.
+struct HairRibbon
+{
+  float3 shift = float3(0.0);  // how far to move the vertex, in the world
+  float  share = 1.0;          // of the pixels it covers, how many it shows in
+};
+
+HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
+{
+  HairRibbon ribbon = {};
+#if MAT_EXT_HAIR
+  const float least = pushConst.frameInfo.rasterHairWidth;
+  if(least <= 0.0)
+    return ribbon;
+  const float root = pushConst.gltfScene->materials[pushConst.materialID].hairRootWidth;
+  const float tip  = pushConst.gltfScene->materials[pushConst.materialID].hairTipWidth;
+  if(root <= 0.0)
+    return ribbon;
+  const GltfRenderPrimitive ribbons = pushConst.gltfScene->renderPrimitives[pushConst.renderPrimID];
+  if(ribbons.vertexBuffer.texCoord0 == nullptr || !hasVertexTangent(ribbons))
+    return ribbon;
+
+  // Across the ribbon goes UV.x, from one edge to the other, and along the strand UV.y
+  const float2   uv     = ribbons.vertexBuffer.texCoord0[vertexID];
+  const float    rootV  = pushConst.gltfScene->materials[pushConst.materialID].hairRootV;
+  const float3   across = mul(float4(getVertexTangent(ribbons, vertexID).xyz, 0.0), node.objectToWorld).xyz;
+  const float3   facing = mul(float4(getVertexNormal(ribbons, vertexID), 0.0), node.objectToWorld).xyz;
+  const float4x4 view   = pushConst.frameInfo.viewProjMatrix;
+  const float3   eye    = float3(pushConst.frameInfo.viewInv[3].x, pushConst.frameInfo.viewInv[3].y, pushConst.frameInfo.viewInv[3].z);
+  const float3   toEye  = hasFlag(pushConst.frameInfo.flags, SceneFrameInfoFlags::eSceneIsOrthographic) ?
+                              mul(float4(0, 0, 1, 0), pushConst.frameInfo.viewInv).xyz :
+                              eye - pos;
+  const float3 side = cross(cross(facing, across), toEye);
+  if(!(dot(side, side) > 1e-30))
+    return ribbon;
+
+  // a pixel's height out there, in the world
+  const float depth = abs(mul(float4(pos, 1.0), view).w);
+  const float pixel = 2.0 * depth / max(length(float3(view[0][1], view[1][1], view[2][1])) * pushConst.frameInfo.imageSize.y, 1e-6);
+  const float own   = 0.5 * lerp(root, tip, saturate(abs(uv.y - rootV)));  // half its width, in the mesh's units
+  const float half_ = own * length(across);                                // ... and in the world
+  const float drawn = max(half_, 0.5 * least * pixel);
+  const float edge  = uv.x < 0.5 ? -1.0 : 1.0;
+  ribbon.shift      = (normalize(side) * drawn - across * own) * edge;
+  ribbon.share      = half_ / max(drawn, 1e-9);
+#endif
+  return ribbon;
+}
+
+// Whether a strand leaves this pixel out this frame. Each piece of one by a chance of its own: two that lie over each
+// other fill a pixel for what both are worth
+bool hairLeftOut(float share, float2 pixel, uint primitiveID)
+{
+  if(share >= 1.0)
+    return false;
+  const float own = frac(float((primitiveID >> 1) & 0xFFFF) * 0.61803399);  // (two triangles to a piece)
+  return frac(rasterNoise(pixel, 61).x + own) >= share;
+}
+
 //------------------------------------------------------------------------------
 // Vertex Shader
 //
@@ -601,8 +666,12 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
 
   float3 pos = mul(float4(input.position, 1.0), renderNode.objectToWorld).xyz;
 
+  const HairRibbon hair = widenedHair(renderNode, pos, vertexID);
+  pos += hair.shift;
+
   VertexOutput output;
-  output.worldPos = pos;
+  output.worldPos  = pos;
+  output.hairShare = hair.share;
 
 #ifdef HAS_DLSS_MOTION
   // DLSS path: emit unjittered clip-space positions for fragment-side MV calc, then
@@ -618,7 +687,8 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
   const float4x4 prevObjectToWorld = pushConst.prevRenderNodeObjectToWorld != nullptr ?
                                          pushConst.prevRenderNodeObjectToWorld[pushConst.renderNodeID] :
                                          renderNode.objectToWorld;
-  const float3 prevPos = mul(float4(prevObjPos, 1.0), prevObjectToWorld).xyz;
+  // (a strand was as wide a frame ago)
+  const float3 prevPos = mul(float4(prevObjPos, 1.0), prevObjectToWorld).xyz + hair.shift;
   output.prevClipUnjit = mul(float4(prevPos, 1.0), pushConst.frameInfo.prevMVP);
 
   // Apply DLAA sub-pixel jitter as a post-projection clip-space shift. Equivalent to multiplying
@@ -653,6 +723,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 #endif
   // Here, before any branch: it takes screen-space derivatives
   const float2 shadowSlope = shadowReceiverSlope(input.worldPos);
+  // (the prepass has left these out of the depth that this is tested against)
+  if(pushConst.prepassDepth == 0 && hairLeftOut(input.hairShare, input.position.xy, primitiveID))
+    discard;
 
   // Setting up scene info
   GltfShadeMaterial material   = pushConst.gltfScene->materials[pushConst.materialID];      // Buffer of materials
@@ -1088,6 +1161,8 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
   // Derivatives first, where control flow is uniform: within a triangle they lie in its plane
   const float3      n0       = cross(ddx(input.worldPos), ddy(input.worldPos));
   GltfShadeMaterial material = pushConst.gltfScene->materials[pushConst.materialID];
+  if(hairLeftOut(input.hairShare, input.position.xy, primitiveID))
+    discard;
   // Blended and transmitting surfaces are the blend pass's (a cornea is in both an opaque bucket
   // and that one): their depth here would hide the iris behind them from the main pass's EQUAL test
   if(material.alphaMode == AlphaMode::eAlphaModeBlend || material.transmissionFactor > 0.0)
@@ -1124,7 +1199,8 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
   const float4 is_ = mul(float4(input.worldPos, 1.0), pushConst.frameInfo.viewProjMatrix);
   const float4 was = mul(float4(input.worldPos, 1.0), pushConst.frameInfo.prevMVP);
 #endif
-  output.motion = float4((was.xy / was.w - is_.xy / is_.w) * 0.5 * pushConst.frameInfo.imageSize, was.w, 0.0);
+  output.motion = float4((was.xy / was.w - is_.xy / is_.w) * 0.5 * pushConst.frameInfo.imageSize, was.w,
+                         material.hairFactor > 0.0 ? 1.0 : 0.0);  // (whether it is hair: HairBlur's mask)
   return output;
 }
 

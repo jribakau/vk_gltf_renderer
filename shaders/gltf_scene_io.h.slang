@@ -454,6 +454,10 @@ struct GltfShadeMaterial
   float  hairBlendBias    = 0.5f;
   float  hairBlendGain    = 0.5f;
   float  hairDyePad       = 0;  // the row's size stays a multiple of 8, with no padding left unset
+  // How wide a strand's ribbon is at its root and tip, in the mesh's units, UV.x going across it from 0 to 1; 0 where
+  // that isn't known. The rasterizer draws no strand thinner than so many pixels by it (rasterHairWidth)
+  float  hairRootWidth    = 0;
+  float  hairTipWidth     = 0;
 #endif
 
   // Texture infos (uint16_t, 2 bytes each). Index 0 is the sentinel "no texture" slot

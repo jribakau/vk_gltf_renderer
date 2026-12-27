@@ -218,6 +218,8 @@ struct Hair
   std::optional<HairDye> dye;
   float rootFade = 0, rootV = 0;
   float specular = 1;  // scales the reflecting orders
+  // how wide a strand's ribbon is at its ends, in the mesh's units; 0: not known, or not a strand's ribbon
+  float rootWidth = 0, tipWidth = 0;
   // hair cards: the absorption from the colour each hit shows (Chiang's fit inverted), not root and tip
   bool absorptionFromColor = false;
   // the strand's direction: across it is the UV tangent turned by this angle (radians); unset, the

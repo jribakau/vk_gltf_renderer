@@ -223,6 +223,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
   m_silhouette.init(m_resources);
   // The frame an HDR display is shown
   m_hdrOutput.init(m_resources);
+  m_hairBlur.init(m_resources);
   m_lens.init(m_resources);
   m_bloom.init(m_resources);
   m_localExposure.init(m_resources);
@@ -392,6 +393,7 @@ void GltfRenderer::onResize(VkCommandBuffer cmd, const VkExtent2D& size)
   m_pathTracer.onResize(cmd, size, m_resources);
   m_hdrOutput.onResize(cmd, size);
   m_rain.onResize(cmd, size);
+  m_hairBlur.onResize(cmd, size);
   m_lens.onResize(cmd, size);
   m_bloom.onResize(cmd, size);
   m_localExposure.onResize(cmd, size);
@@ -1016,7 +1018,8 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
                                   kPathTracerBytesPerPixel + (m_pathTracer.isDlssEnabled() ? kDlssBytesPerPixel : 0) :
                                   kRasterBytesPerPixel)
                               + (m_hdrOutput.active() ? HdrOutput::kBytesPerPixel : 0) + (m_lens.active() ? Lens::kBytesPerPixel : 0) + (m_rain.active() ? Lens::kBytesPerPixel : 0) + (m_bloom.active() ? Bloom::kBytesPerPixel : 0)
-                              + (m_localExposure.active() ? LocalExposure::kBytesPerPixel : 0));
+                              + (m_localExposure.active() ? LocalExposure::kBytesPerPixel : 0)
+                              + (m_hairBlur.active() && m_resources.settings.renderSystem == RenderingMode::eRasterizer ? HairBlur::kBytesPerPixel : 0));
   {
     const VkExtent2D s = renderSize();
     m_frameSizePacked.store(uint64_t(s.width) << 32 | s.height);
@@ -1406,6 +1409,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
     finfo.rasterLightScale = m_resources.rasterLightScale();
     finfo.rasterGlow       = m_rasterizer.lightsWithEmitters() ? 1 : 0;
     finfo.rasterPeople     = m_rasterizer.peopleShading();
+    finfo.rasterHairWidth  = m_rasterizer.hairWidth();
 
     vkCmdUpdateBuffer(cmd, m_resources.bFrameInfo.buffer, 0, sizeof(shaderio::SceneFrameInfo), &finfo);
     // Update the sky
@@ -1676,11 +1680,18 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
   // the grain moves with each frame drawn, as film's does, and holds on a finished still
   tonemapperData.grainSeed = uint32_t(m_resources.drawnFrameCount);
 
-  // The rain in the air (Rain), part of the picture an .exr keeps; then the lens's bend and fringes
+  // The hair softened (HairBlur) and the rain in the air (Rain), part of the picture an .exr keeps; then the lens's bend and fringes
   // (Lens), the glow and the star (Bloom), then the shadows lifted and the highlights held (local
   // exposure), on what the tone mapper and the HDR output take, not on a debug or guide view; an .exr
   // keeps the image without them (m_tonemapInput below)
   const bool  picture  = vizNormal && !usingGuideBuffer && !bypassTonemapper && tonemapperData.isActive && !sampleCounts;
+  const float exposure = tonemapperData.autoExposure ? 1.0F : tonemapperData.exposure;
+  if(picture && m_hairBlur.active() && m_resources.settings.renderSystem == RenderingMode::eRasterizer)
+  {
+    auto blurSection = m_profilerGpuTimer.cmdFrameSection(cmd, "Hair blur");
+    inputBuffer      = m_hairBlur.cmdApply(cmd, m_resources, inputBuffer, gbufSize, m_rasterizer.hairMask(m_resources),
+                                           m_rasterizer.hairMaskExtent(), exposure);
+  }
   if(picture && m_rain.active())
   {
     auto rainSection = m_profilerGpuTimer.cmdFrameSection(cmd, "Rain");
@@ -1694,7 +1705,6 @@ bool GltfRenderer::runTonemapPass(VkCommandBuffer cmd)
   // the view metered for the exposure adapting to it: the light, before the lens and what follows
   if(picture && m_exposureAdapt.on())
     m_exposureAdapt.cmdMeter(cmd, m_resources, unbloomed, m_resources.gBuffers.getColorStorageImageInfo(Resources::eImgTonemapped), gbufSize);
-  const float exposure = tonemapperData.autoExposure ? 1.0F : tonemapperData.exposure;
   if(picture && m_lens.active())
   {
     auto lensSection = m_profilerGpuTimer.cmdFrameSection(cmd, "Lens");
@@ -2215,6 +2225,7 @@ void GltfRenderer::destroyResources()
   m_hdrOutput.deinit(m_resources);
   m_rain.deinit(m_resources);
   m_lens.deinit(m_resources);
+  m_hairBlur.deinit(m_resources);
   m_bloom.deinit(m_resources);
   m_localExposure.deinit(m_resources);
   m_exposureAdapt.deinit(m_resources);

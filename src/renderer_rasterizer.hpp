@@ -57,6 +57,15 @@ public:
   bool lightsWithEmitters() const { return m_glow; }
   // SceneFrameInfo::rasterPeople
   int peopleShading() const { return m_people; }
+  // SceneFrameInfo::rasterHairWidth: only while DLSS adds up what shows of a strand
+  float hairWidth() const;
+  // Where the frame's hair is, for HairBlur: 1 in the w of the image, over the extent given. None if the frame drew no
+  // prepass
+  VkImageView hairMask(const Resources& resources) const
+  {
+    return m_hairMaskFrame != 0 && m_hairMaskFrame == resources.drawnFrameCount ? m_occMotion.descriptor.imageView : VK_NULL_HANDLE;
+  }
+  VkExtent2D hairMaskExtent() const { return m_occExtent; }
   // How many frames a still view goes on changing for: while its bounced light settles, and its traced rays
   // add up
   int framesToSettle(const Resources& resources) const { return m_giProbes.framesToSettle(resources) + m_occHistoryFrames; }
@@ -202,6 +211,7 @@ private:
   int                        m_bounceRays   = 1;  // rasterBounceRays: rays per texel for the bounced light, 0 none
   bool                       m_glow         = true;  // rasterGlow: emitters are lights of their own (glow_lights.h.slang)
   int                        m_people           = 2;   // rasterPeople: how skin, eyes and hair are shaded
+  float                      m_hairWidth        = 1.0F;  // rasterHairWidth: the least a strand is drawn at, pixels
   int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};
   int                        m_recordedRtShadowRays = -1;
@@ -222,7 +232,8 @@ private:
   // Tracing them in the fragment shader instead cost about 60 ms per ray at 4K.
   VkShaderEXT              m_prepassFragmentShader{};
   nvvk::Image              m_occGbuffer{};   // R32G32B32A32_UINT at the render extent
-  nvvk::Image              m_occMotion{};    // R16G16B16A16_SFLOAT, the same extent: where the surface was a frame before
+  nvvk::Image              m_occMotion{};    // R16G16B16A16_SFLOAT, the same extent: where the surface was a frame before, and whether it is hair
+  uint64_t                 m_hairMaskFrame = 0;  // the frame it is of (Resources::drawnFrameCount); 0 none
   // Half the render extent. The texels are R16G16B16A16_SFLOAT, RASTER_OCCLUSION_LAYERS layers.
   std::array<nvvk::Image, 2> m_occSum{};     // as they have added up: this frame's and the last one's, by turns
   std::array<nvvk::Image, 2> m_occNormal{};  // ... and the normals of what they are of, R32_UINT

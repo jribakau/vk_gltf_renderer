@@ -739,7 +739,7 @@ void FakeGpuBackend::dispatchHair(uint32_t pass, uint32_t count, BufferHandle bu
   host(hb.cageAlong);
   host(hb.cageLead);
   host(hb.cageShare);
-  host(hb.unused);
+  host(hb.turn);
   host(hb.posed);
   host(hb.out);
   host(hb.field);
@@ -748,12 +748,14 @@ void FakeGpuBackend::dispatchHair(uint32_t pass, uint32_t count, BufferHandle bu
   for(uint32_t i = 0; i < count; i++)
     if(pass == 0)
       shaderio::hairPreparePoint(&hb, i);
+    else if(pass == 1 && hb.step.whole.x > 0.5f)
+      shaderio::hairStepWhole(&hb, uint32_t(hb.strands[i].leads.w));
     else if(pass == 1)
-      shaderio::hairStepStrand(&hb, i);
+      shaderio::hairStepStrand(&hb, uint32_t(hb.strands[i].leads.w));
     else if(pass == 3)
       shaderio::hairDrawPoint(&hb, i);
     else
-      hb.out[i] = shaderio::hairFollowVertex(&hb, i);
+      hb.out[i] = hb.step.whole.x > 0.5f ? shaderio::hairFollowWhole(&hb, i) : shaderio::hairFollowVertex(&hb, i);
 }
 
 void FakeGpuBackend::dispatchDeform(const DeformDispatch& d)

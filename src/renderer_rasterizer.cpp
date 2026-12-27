@@ -157,6 +157,10 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help = "Rasterizer: skin, eyes and hair [Plain:0, By what they are made of:1, With rays for the shadows on "
                          "them, and for the sun's near the eye:2]"},
                 &m_people, Persist::eNo, 0, 2);
+  settings->add({.name = "rasterHairWidth",
+                 .help = "Rasterizer: the least width a strand of hair is drawn at with DLSS, in pixels: one thinner than that "
+                         "shows in fewer of them instead of breaking up into dots (0 = as thin as it is)"},
+                &m_hairWidth, Persist::eNo, 0.0F, 4.0F);
   m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",
@@ -168,6 +172,16 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
 #endif
 }
 
+
+//--------------------------------------------------------------------------------------------------
+float Rasterizer::hairWidth() const
+{
+#if defined(USE_DLSS)
+  return m_dlss->isActive() ? m_hairWidth : 0.0F;
+#else
+  return 0.0F;
+#endif
+}
 
 //--------------------------------------------------------------------------------------------------
 // Clean up rasterizer resources
@@ -1373,6 +1387,7 @@ void Rasterizer::ensureOcclusionImages(VkCommandBuffer cmd, Resources& resources
 // they wrote (LESS_OR_EQUAL) and the hidden ones are rejected before they shade.
 void Rasterizer::renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent, VkImageView depthView)
 {
+  m_hairMaskFrame = resources.drawnFrameCount;
   auto section = m_profiler->cmdFrameSection(cmd, "Raster Prepass");
 
   // the previous frame's occlusion pass read the G-buffer

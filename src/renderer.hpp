@@ -59,6 +59,7 @@
 #include "resources.hpp"
 #include "renderer_silhouette.hpp"
 #include "bloom.hpp"
+#include "hair_blur.hpp"
 #include "lens.hpp"
 #include "rain.hpp"
 #include "sample_map.hpp"
@@ -753,6 +754,7 @@ private:
   HdrOutput     m_hdrOutput;      // The frame an HDR display is shown, and EXR exports
   float         m_rainRingTime = 0.0f;  // the rain's clock when the accumulation began: its rings' moment
   Rain          m_rain;           // The drops falling in the air, drawn over the image the tone mapper takes, before the lens
+  HairBlur      m_hairBlur;       // The rasterizer's hair softened on the image DLSS made, before all of these
   Lens          m_lens;           // A cheap wide lens's distortion and fringing on the image the tone mapper takes, before the bloom
   Bloom         m_bloom;          // The glow and the star on the image the tone mapper takes
   LocalExposure m_localExposure;  // Shadows lifted and highlights held, region by region, after the bloom

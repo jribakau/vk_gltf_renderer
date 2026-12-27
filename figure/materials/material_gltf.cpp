@@ -416,6 +416,8 @@ Material fromGltf(const tinygltf::Material& g)
       read(v, "rootFade", h.rootFade);
       read(v, "rootV", h.rootV);
       read(v, "specularFactor", h.specular);
+      read(v, "rootWidth", h.rootWidth);
+      read(v, "tipWidth", h.tipWidth);
       read(v, "absorptionFromColor", h.absorptionFromColor);
       if(v.IsObject() && v.Has("strandRotation"))
       {
@@ -664,6 +666,11 @@ Json materialJson(const Material& m, const char* key)
   {
     const Hair& h = *m.hair;
     Json e = {{"longitudinalRoughness", h.longitudinal}, {"azimuthalRoughness", h.azimuthal}, {"specularFactor", h.specular}};
+    if(h.rootWidth > 0 || h.tipWidth > 0)
+    {
+      e["rootWidth"] = h.rootWidth;
+      e["tipWidth"]  = h.tipWidth;
+    }
     if(h.absorptionFromColor)
       e["absorptionFromColor"] = true;
     else

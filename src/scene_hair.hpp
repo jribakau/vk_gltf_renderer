@@ -7,11 +7,14 @@
 // residency uploads the first two when they change and steps the hair in the frame's deform chain,
 // between the cage's skin and its refinement (docs/developer.md, Dynamic strand hair).
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include "shaders/hair_sim.h.slang"
 
@@ -55,7 +58,66 @@ struct HairStep
   // the mesh's space now to the grid's: the colliders as baked, carried by the bone the hair follows
   // (HairFrame::fieldFrom0..2)
   glm::mat4 fieldFrom{1.f};
+  // The other motion, free from the roots on (hairStepWhole), in place of the stiffness and the cling: how
+  // much of its pull to the pose, of its bend and of the firmness of its roots; how fast the air goes, cm/s
+  // in the mesh's space, its drag on a strand across it (1/cm), how much it comes and goes and where the
+  // three waves of that are, radians
+  bool      whole = false;
+  float     hold = 1.f, bend = 1.f, root = 1.f;
+  glm::vec3 air{0.f};
+  float     drag = 0.004f, gusts = 0.f;
+  glm::vec3 waves{0.f};
+  // ... and the weight that the pose hangs under already, cm/s^2 down its y: `gravity` is what there is besides
+  float weight = 0.f;
 };
+
+// A frame's small steps of dynamic hair: as long as this, s, at most this many (a slower frame steps less far)
+inline constexpr double   kHairSmallStep = 1.0 / 120.0;
+inline constexpr uint32_t kHairMostSteps = 8;
+
+// The part of a rigid move that is the whole of it, done `times` times over
+inline glm::mat4 hairMoveEach(const glm::mat4& whole, uint32_t times)
+{
+  if(times < 2)
+    return whole;
+  glm::quat turn = glm::normalize(glm::quat_cast(glm::mat3(whole)));
+  if(turn.w < 0.f)
+    turn = -turn;
+  const glm::mat3 each = glm::mat3_cast(glm::slerp(glm::quat(1.f, 0.f, 0.f, 0.f), turn, 1.f / float(times)));
+  glm::mat3       sum(0.f), so(1.f);
+  for(uint32_t i = 0; i < times; i++)
+  {
+    sum += so;
+    so = each * so;
+  }
+  glm::mat4 out(each);
+  out[3] = glm::vec4(glm::inverse(sum) * glm::vec3(whole[3]), 1.f);
+  return out;
+}
+
+// What the passes read of a frame that asks `step` in `steps` small steps and is `share` of one past the last.
+// `asked`: it is the frame's first run, so that the move it asks is still to be carried
+inline shaderio::HairFrame hairFrame(const HairStep& step, uint32_t steps, float share, bool start, bool asked, const HairField* field)
+{
+  shaderio::HairFrame f{};
+  const float         h    = float(kHairSmallStep);
+  const auto          rows = [](const glm::mat4& m, glm::vec4& a, glm::vec4& b, glm::vec4& c) {
+    a = {m[0][0], m[1][0], m[2][0], m[3][0]};
+    b = {m[0][1], m[1][1], m[2][1], m[3][1]};
+    c = {m[0][2], m[1][2], m[2][2], m[3][2]};
+  };
+  rows(!asked ? glm::mat4(1.f) : step.whole ? hairMoveEach(step.carry, steps) : step.carry, f.carry0, f.carry1, f.carry2);
+  f.gravity     = {step.gravity * (h * h), h};
+  f.motion      = {std::pow(1.f - std::clamp(step.damping, 0.f, 1.f), h * 60.f), shaderio::kHairMostSpeed * h, std::max(step.stiffness, 0.f), float(steps)};
+  f.frame       = {share, start ? 1.f : 0.f, std::clamp(step.cling, 0.f, 1.f), step.weight * h * h};
+  f.fieldOrigin = field ? glm::vec4(field->origin, field->cell) : glm::vec4(0, 0, 0, 1);
+  f.fieldSize   = field ? glm::uvec4(field->size, 1u) : glm::uvec4(0u);
+  rows(step.fieldFrom, f.fieldFrom0, f.fieldFrom1, f.fieldFrom2);
+  f.whole = {step.whole ? 1.f : 0.f, std::max(step.hold, 0.f), std::max(step.bend, 0.f), std::max(step.drag, 0.f)};
+  f.air   = {step.air, std::clamp(step.gusts, 0.f, 1.f)};
+  f.waves = {step.waves, std::max(step.root, 0.f)};
+  return f;
+}
 
 struct HairSim
 {

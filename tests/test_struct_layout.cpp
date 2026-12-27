@@ -351,6 +351,7 @@ HostStruct gltfShadeMaterial()
     F(hairAzimuthal), F(hairRootFade), F(hairRootV), F(hairSpecular), F(hairRootSigma), F(hairTipSigma),
     F(hairFromColor), F(hairStrandSin), F(hairStrandCos), F(hairDyed), F(hairRootColor), F(hairTipColor),
     F(hairMelaninSigma), F(hairMelaninMix), F(hairBlendBias), F(hairBlendGain), F(hairDyePad),
+    F(hairRootWidth), F(hairTipWidth),
     F(pbrBaseColorTexture), F(normalTexture), F(pbrMetallicRoughnessTexture), F(emissiveTexture),
     F(occlusionTexture), F(transmissionTexture), F(thicknessTexture), F(clearcoatTexture),
     F(clearcoatRoughnessTexture), F(clearcoatNormalTexture), F(specular2Texture), F(specular2RoughnessTexture),
