@@ -424,6 +424,11 @@ renderer resolves both on the host so the shader stays simple.
 Because the flag depends on the decoded image format, images are made **before** a material's row:
 the material cache bakes the per-texture sampler slot and format flags (`TextureSlotTable`) into `GltfTextureInfo`.
 
+A host can request anisotropic filtering for trilinear material maps through
+`RendererRunInfo::materialAnisotropy`. The renderer checks the enabled device feature and the
+backend caps the request at the device limit. `gltfSamplerCreateInfo` preserves explicit nearest
+filters. This leaves raster mip bias, shadow samplers and post-processing samplers unchanged.
+
 ### Worked example: `KHR_materials_scatter` (two modes, one material block)
 
 `KHR_materials_scatter` is the most involved extension in the fork because it changes either the

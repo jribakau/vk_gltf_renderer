@@ -110,7 +110,7 @@ static VkSamplerAddressMode toVkAddressMode(int gltfWrap)
   }
 }
 
-VkSamplerCreateInfo gltfSamplerCreateInfo(const GpuSamplerDesc& desc)
+VkSamplerCreateInfo gltfSamplerCreateInfo(const GpuSamplerDesc& desc, float anisotropy)
 {
   VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   info.minFilter  = VK_FILTER_LINEAR;
@@ -124,6 +124,13 @@ VkSamplerCreateInfo gltfSamplerCreateInfo(const GpuSamplerDesc& desc)
   }
   if(desc.magFilter > -1)
     info.magFilter = toVkFilter(desc.magFilter);
+  // Preserve nearest texel and nearest mip choices, even for mixed filter pairs.
+  if(anisotropy > 1.0F && info.minFilter == VK_FILTER_LINEAR && info.magFilter == VK_FILTER_LINEAR
+     && info.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR)
+  {
+    info.anisotropyEnable = VK_TRUE;
+    info.maxAnisotropy    = anisotropy;
+  }
   info.addressModeU = toVkAddressMode(desc.wrapS);
   info.addressModeV = toVkAddressMode(desc.wrapT);
   return info;

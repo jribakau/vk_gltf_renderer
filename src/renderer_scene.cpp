@@ -252,6 +252,7 @@ rs::VulkanGpuBackend::Info GltfRenderer::retainedBackendInfo()
           .samplerBinding     = shaderio::BindingPoints::eSamplers,
           .maxTextures        = m_maxTextures,
           .maxSamplers        = m_maxSamplers,
+          .materialAnisotropy = m_materialAnisotropy,
           .blasScratchBudget  = VkDeviceSize(m_resources.settings.blasScratchBudgetMB) << 20,
           .opacityMicromaps   = m_resources.settings.opacityMicromapSupported,
           .takePrefetched = [this](const std::filesystem::path& path, bool srgb) { return m_resources.imagePrefetch.take(path, srgb); },
