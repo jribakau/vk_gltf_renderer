@@ -91,6 +91,9 @@ struct Lines
   // vertices for the same shape, as the second piece's point lies on the segment's chord, but looser
   // boxes for the ray tracer, so it is the memory fit's first step down for a hair (fv::WearQuality)
   int pieces = 2;
+  // the second piece's point is on a curve through the line's points and not on the chord: a strand of
+  // few points shows no corners
+  bool curved = false;
 };
 
 struct MeshInput

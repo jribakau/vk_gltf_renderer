@@ -63,6 +63,8 @@ public:
   bool lightsWithEmitters() const { return m_glow; }
   // SceneFrameInfo::rasterPeople
   int peopleShading() const { return m_people; }
+  // rasterStandIns: rays and shadows meet the stand-ins of what has them (rs::SubmeshUse)
+  bool standIns() const { return m_standIns; }
   // SceneFrameInfo::rasterHairWidth: only while DLSS adds up what shows of a strand
   float hairWidth() const;
   // Where the frame's hair is, for HairBlur: 1 in the w of the image, over the extent given. None if the frame drew no
@@ -218,6 +220,7 @@ private:
   bool                       m_glow         = true;  // rasterGlow: emitters are lights of their own (glow_lights.h.slang)
   int                        m_people           = 2;   // rasterPeople: how skin, eyes and hair are shaded
   float                      m_hairWidth        = 1.0F;  // rasterHairWidth: the least a strand is drawn at, pixels
+  bool                       m_standIns         = true;  // rasterStandIns
   int                        m_occHistoryFrames = 32;  // rasterHistory: the most frames a texel's rays add up over
   VkAccelerationStructureKHR m_recordedTlas{};
   int                        m_recordedRtShadowRays = -1;

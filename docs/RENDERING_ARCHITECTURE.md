@@ -81,7 +81,8 @@ previous positions (at rest, its positions) and per instance slot its previous w
 motion tables); and the
 packed joint matrices, normal matrices and morph weights of every drawer.
 
-**BLAS lifecycle.** A prim's BLAS is built in the frame its prim is made, recorded into that
+**BLAS lifecycle.** A prim that no ray meets has none (`Residency::traced`: the strands of a hair that has a stand-in for
+rays, `SubmeshUse`). Any other's is built in the frame its prim is made, recorded into that
 frame's command buffer in batches whose scratch is bounded (`blasScratchBudgetMB`); refit when its
 vertices are written (a dial, a skin or morph pass); built again when a stream it reads had to be
 replaced, or after `blasRefitsBeforeRebuild` refits (0, off, by default: a 45° arm swing traced

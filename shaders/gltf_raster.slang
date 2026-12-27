@@ -298,6 +298,8 @@ int fragmentCluster(float2 fragCoord, float3 worldPos)
 // how far off such a thing is, in metres: there a ray looks as well
 static const float SUN_NEAR  = 5.0;
 static const float SUN_REACH = 0.6;
+// How far off a strand another is that counts as before it, at most, in metres
+static const float HAIR_CLOSE = 0.004;
 
 // The shadow term for light `lightIndex`, the `place`-th of the fragment's list: the shadow map's for the
 // shadow light, and near the eye a ray's; for the others, the occlusion pass's when it has this fragment, else traced here when
@@ -319,6 +321,28 @@ float lightShadow(int place, int lightIndex, GltfLight light, HitState hit, floa
   if(lightIndex >= LC_GLOW)
     return rayTracedGlowShadow(lightIndex & 255, pushConst.gltfScene.glowLights[lightIndex - LC_GLOW], hit, geoNormal, pixel, rays);
   return rayTracedShadow(lightIndex, light, hit, geoNormal, pixel, rays);
+}
+
+// ... for a strand of hair, of which the map only tells whether another is before it, so that one gets all of the
+// sun or none: near the eye a ray goes through the hair before it, which takes a part of the light at each layer
+// (hairLayer), and the map tells of what is further off than that.
+float hairShadow(int place, int lightIndex, GltfLight light, HitState hit, float2 pixel, float2 receiverSlope, bool haveOcclusion, RasterOcclusion occ)
+{
+  const float near = lightIndex == pushConst.frameInfo.shadowLightIndex && light.type == LightType::eLightTypeDirectional
+                             && pushConst.rtShadowRays > 0 && pushConst.frameInfo.rasterPeople > 1 ?
+                         smoothstep(SUN_NEAR, 0.8 * SUN_NEAR, viewDepth(hit.pos)) :
+                         0.0;
+  const float map  = near < 1.0 ? lightShadow(place, lightIndex, light, hit, hit.geonrm, pixel, receiverSlope, haveOcclusion, occ, false) : 0.0;
+  if(near <= 0.0)
+    return map;
+  const float3 toSun = -light.direction;
+  // (it sets out a little past the strand, which those about it lie as close to as they do to each other)
+  HitState from  = hit;
+  from.pos       = hit.pos + toSun * (HAIR_CLOSE * rasterNoise(pixel, 9).x);
+  from.shadowPos = from.pos;
+  const float through = rayTracedShadow(lightIndex, light, from, hit.geonrm, pixel, 1, SUN_REACH);
+  const float past    = through > 0.0 ? sunShadow(hit.pos + toSun * SUN_REACH, hit.geonrm, toSun, light.angularSizeOrInvRange, pixel, receiverSlope) : 0.0;
+  return lerp(map, through * past, near);
 }
 
 // What occlusion `ao` leaves of a diffuse lobe of `albedo` once the light it blocks bounces back off
@@ -590,8 +614,9 @@ float3 getIBLVolumeRefraction(float3   n,
 // SceneFrameInfo::rasterHairWidth pixels, facing the eye: an unbroken line, which DLSS follows. Far off that would make
 // too much of it, so there it shows in fewer of the pixels it covers, others every frame, by what its own width fills
 // of them. That counts for more than it is: a strand here stands for several of a real head's, and where few of its
-// pixels are drawn at a time DLSS leaves specks of one that moves.
-static const float kHairFills = 8.0;
+// pixels are drawn at a time DLSS leaves specks of one that moves. Its last part thins out to a point, and so shows in
+// ever fewer from near by as well: a lock ends in wisps, not as if cut off.
+static const float kHairFills = 20.0;
 
 struct HairRibbon
 {
@@ -631,8 +656,9 @@ HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
   // a pixel's height out there, in the world
   const float depth = abs(mul(float4(pos, 1.0), view).w);
   const float pixel = 2.0 * depth / max(length(float3(view[0][1], view[1][1], view[2][1])) * pushConst.frameInfo.imageSize.y, 1e-6);
-  const float own   = 0.5 * lerp(root, tip, saturate(abs(uv.y - rootV)));  // half its width, in the mesh's units
-  const float half_ = own * length(across);                                // ... and in the world
+  const float along = saturate(abs(uv.y - rootV));
+  const float own   = 0.5 * lerp(root, tip, along);  // half its width, in the mesh's units: as thin at each place as it is far along
+  const float half_ = 0.5 * lerp(root, tip, along * along * along) * length(across);  // ... and as hair has it, in the world
   const float drawn = max(half_, 0.5 * least * pixel);
   const float edge  = uv.x < 0.5 ? -1.0 : 1.0;
   ribbon.shift      = (normalize(side) * drawn - across * own) * edge;
@@ -1049,8 +1075,8 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
                                                                                min(light.radius / max(contrib.distance, 1e-6), 1.0));
       continue;
     }
-    // (no ray for hair: it would end at the next strand, and light goes on from strand to strand)
-    const float lit = lightShadow(k, i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion && !ownShadows, occ, !isHair);
+    const float lit = isHair ? hairShadow(k, i, light, hit, input.position.xy, shadowSlope, haveOcclusion, occ) :
+                               lightShadow(k, i, light, hit, hit.geonrm, input.position.xy, shadowSlope, haveOcclusion && !ownShadows, occ);
     if(eye.on)
       contribution += eyeGlint(eye, V, -contrib.incidentVector, contrib.intensity, eyeCoat,
                                light.type == LightType::eLightTypeDirectional ? sin(0.5 * light.angularSizeOrInvRange) :

@@ -144,6 +144,11 @@ struct ResidencyOptions
   // its BLASes built and compacted again each time cost more GPU than tracing them refitted. What waits is built
   // once its frames have gone by, written meanwhile or not, so a shape that comes to rest far traces well.
   uint64_t reshapeGapFrames = 90;
+  // ... and of a swinging hair's stand-in (SubmeshUse::eTraced), which is small: this many
+  uint64_t standInGapFrames = 8;
+  // Rays and shadows meet the stand-ins of what has them, and the camera what they stand in for
+  // (SubmeshUse): the rasterizer's. Else, as for the path tracer, all meet the whole thing
+  bool standIns = false;
 };
 
 // What makes two decodes the same image: the file (its path, size and write time) or the bytes or
@@ -298,6 +303,7 @@ public:
     uint64_t serial = 0;      // the last HairStep stepped
     bool     awake  = false;  // it moved at its last step
     uint64_t rebuiltAt = 0;   // the frame its BLASes were last built again as it moved
+    uint64_t standInAt = 0;   // ... and its stand-in's
     // this frame: small steps to take, the share past the last, whether it is stepped at all
     uint32_t steps = 0;
     float    share = 0;
@@ -309,6 +315,7 @@ public:
     MeshId       mesh;
     EntityId     drawer;  // the entity it is deformed for; none: drawn from the mesh's own streams
     uint32_t     submesh = 0;
+    SubmeshUse   use = SubmeshUse::eAll;
     BufferHandle indices;
     uint32_t     indexCount = 0;
     AccelHandle  blas;
@@ -381,6 +388,8 @@ public:
   void clear();
   // textureGraceMB: a smaller budget trims the grace list now
   void setTextureGrace(uint64_t bytes);
+  // ResidencyOptions::standIns, from the next sync on
+  void setStandIns(bool on) { m_standInsAsked = on; }
   // blasRefitsBeforeRebuild (ResidencyOptions::refitsBeforeRebuild), from the next refit on
   void setRefitsBeforeRebuild(uint32_t refits) { m_options.refitsBeforeRebuild = refits; }
   // blasCompactStatic (ResidencyOptions::compactStatic), for the BLASes built from now on
@@ -555,6 +564,8 @@ public:
   std::vector<float> emitterTriangleLuminance(const RetainedScene& scene, uint32_t slot) const;
   size_t             texelMeansHeld() const { return m_texelMeans.size(); }
   const Prim*     prim(uint32_t slot) const;
+  // Whether rays and shadows meet it, and so it has a BLAS (SubmeshUse)
+  bool traced(const Prim& p) const { return p.use != (m_options.standIns ? SubmeshUse::eDrawn : SubmeshUse::eTraced); }
   uint32_t        primHighWater() const { return uint32_t(m_prims.size()); }
   const MeshGpu*  meshGpu(MeshId mesh) const;
   const DrawerGpu* drawer(EntityId entity, MeshId mesh) const;
@@ -1135,6 +1146,7 @@ private:
   std::vector<uint32_t> m_tlasTouched;
   std::vector<uint32_t> m_primsReblased;
   bool                  m_tlasAllRows = false;  // a material's bits changed: every row is looked at
+  std::optional<bool>   m_standInsAsked;        // setStandIns
 
   std::vector<uint32_t> m_dirtyNodes;     // render-node rows to write: rebound or now holes (some perhaps twice)
   bool               m_allNodes = false;  // every row, into a new table

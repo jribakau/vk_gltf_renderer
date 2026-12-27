@@ -280,6 +280,66 @@ TEST(RetainedDeform, ARibbonsWidthTurnsWithItsBone)
   }
 }
 
+// A hair of many strands: the camera sees them all, and rays and shadows meet the few that stand in for them. One
+// mesh, posed once; and with no stand-ins (the path tracer) every ray meets all of it and the few are not there
+TEST(RetainedDeform, RaysMeetWhatStandsInForWhatTheCameraSees)
+{
+  MeshRecord record = ribbonPiece();
+  record.indices    = {0, 1, 2, 0, 1, 2};
+  record.submeshes  = {{.firstIndex = 0, .indexCount = 3, .use = SubmeshUse::eDrawn}, {.firstIndex = 3, .indexCount = 3, .use = SubmeshUse::eTraced}};
+  RibbonRig      rig(std::move(record));
+  FakeGpuBackend gpu;
+  Residency      residency(gpu);
+  const auto     of = [&](SubmeshUse use) {
+    for(int32_t p : residency.drawer(rig.body, rig.mesh)->prims)
+      if(p >= 0 && residency.prim(uint32_t(p))->use == use)
+        return uint32_t(p);
+    return ~0u;
+  };
+  const auto rowOf = [&](uint32_t prim) {
+    for(const TlasRow& row : gpu.tlas(residency.tlas())->rows)
+      if(row.customIndex == prim)
+        return row;
+    return TlasRow{};
+  };
+  const auto sync = [&](std::optional<bool> standIns = {}) {
+    if(standIns)
+      residency.setStandIns(*standIns);
+    gpu.beginFrame();
+    residency.sync(rig.scene);
+  };
+
+  residency.setStandIns(true);
+  residency.replace(rig.scene);
+  sync();
+  expectClean(rig.scene, residency, gpu, "with stand-ins: ");
+  const uint32_t drawn = of(SubmeshUse::eDrawn), standIn = of(SubmeshUse::eTraced);
+  ASSERT_NE(drawn, ~0u);
+  ASSERT_NE(standIn, ~0u);
+  EXPECT_FALSE(residency.prim(drawn)->blas);
+  EXPECT_TRUE(rowOf(standIn).blas);
+  EXPECT_EQ(rowOf(standIn).mask & INSTANCE_MASK_CAMERA, 0);
+  EXPECT_NE(rowOf(standIn).mask & INSTANCE_MASK_OTHER, 0);
+
+  // it goes where the pose goes
+  Transform t;
+  t.translation = {2, 0, 0};
+  rig.scene.setLocal(rig.bone, t);
+  sync();
+  expectClean(rig.scene, residency, gpu, "moved: ");
+  EXPECT_EQ(gpu.blas(residency.prim(standIn)->blas)->refits, 1u);
+
+  sync(false);
+  expectClean(rig.scene, residency, gpu, "without: ");
+  EXPECT_TRUE(rowOf(drawn).blas);
+  EXPECT_FALSE(residency.prim(standIn)->blas);
+
+  sync(true);
+  expectClean(rig.scene, residency, gpu, "with them again: ");
+  EXPECT_FALSE(residency.prim(drawn)->blas);
+  EXPECT_TRUE(rowOf(standIn).blas);
+}
+
 // What only a pose reads goes once nothing has posed for a while, and the next pose makes it again
 TEST(RetainedDeform, WhatOnlyAPoseReadsGoesAtRestAndComesBackWithThePose)
 {

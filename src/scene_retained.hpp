@@ -135,6 +135,16 @@ struct MicromapUse
   bool                                   operator==(const MicromapUse&) const = default;
 };
 
+// What a run of a mesh's indices is there for. A hair's strands are too many for rays, and move every frame: beside
+// what the camera sees of them (eDrawn) their mesh has a few wide ones, for what throws a shadow and what a ray meets
+// (eTraced). Where stand-ins aren't used (ResidencyOptions::standIns), eDrawn is there for all and eTraced for nothing
+enum class SubmeshUse : uint8_t
+{
+  eAll,
+  eDrawn,
+  eTraced
+};
+
 // One run of a mesh's indices drawn with one material: a glTF primitive over the mesh's vertices.
 struct Submesh
 {
@@ -145,6 +155,8 @@ struct Submesh
   // where the run's primitive sits in its source (its glTF mesh's primitive index), the order an
   // entity draws its runs in
   int32_t order = 0;
+  // who meets it: the camera, rays and shadows, or all
+  SubmeshUse use = SubmeshUse::eAll;
   // EXT_mesh_opacity_micromap: the micromap its triangles take their opacity from; null for none
   std::shared_ptr<const MicromapUse> micromap;
   // The submesh that draws and traces this run with its own, which follows it in `indices`

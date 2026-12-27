@@ -161,6 +161,10 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help = "Rasterizer: the least width a strand of hair is drawn at with DLSS, in pixels: as thin as it is it "
                          "breaks up into dots (0 = as thin as it is)"},
                 &m_hairWidth, Persist::eNo, 0.0F, 4.0F);
+  settings->add({.name = "rasterStandIns",
+                 .help = "Rasterizer: rays and shadows meet a few wide strands in place of all of a head of hair (off: every strand, "
+                         "which costs several times as much as it moves)"},
+                &m_standIns, Persist::eNo);
   m_giProbes.registerParameters(settings);
   settings->add(
       {.name            = "rasterUseRecordedCmd",

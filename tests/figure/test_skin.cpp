@@ -437,6 +437,48 @@ TEST(Skin, AHairInOnePieceASegmentDrawsTheSameShapeInHalfTheTriangles)
   EXPECT_EQ(again->position, two.position);
 }
 
+// A strand of few points shows no corners where its middle points are on a curve through them: those of one
+// round a circle are nearly on it, and not on the chords inside it; and a straight one stays straight and even,
+// out to its ends
+TEST(Skin, AStrandCanBeDrawnAsACurveThroughItsPoints)
+{
+  constexpr float     kRadius = 5.f, kTurn = 0.35f;
+  constexpr int       kPoints = 9;
+  fv::mesh::MeshInput input;
+  fv::mesh::Lines     lines{.curved = true};
+  lines.start = {0};
+  for(int p = 0; p < kPoints; p++)
+    input.positions.insert(input.positions.end(), {kRadius * std::cos(kTurn * float(p)), kRadius * std::sin(kTurn * float(p)), 0.f});
+  for(int p = 0; p < kPoints; p++)
+    input.positions.insert(input.positions.end(), {20.f, -float(p), 0.f});
+  for(int l = 0; l < 2; l++)
+  {
+    for(int p = 0; p < kPoints; p++)
+      lines.verts.push_back(l * kPoints + p);
+    lines.start.push_back(int32_t(lines.verts.size()));
+    lines.material.push_back(0);
+  }
+  input.lines                    = lines;
+  const fv::mesh::BuiltMesh geo  = fv::mesh::build(input);  // (not widened: both its edges are on the strand)
+  constexpr int             kMid = 2 * kPoints * 2;         // drawn after the points, two to a middle
+  ASSERT_EQ(geo.renderVertexCount, kMid + 2 * (kPoints - 1) * 2);
+  std::vector<std::array<float, 3>> at(size_t(geo.renderVertexCount));
+  for(size_t i = 0; i < geo.renderIndex.size(); i++)
+    at[geo.renderIndex[i]] = {geo.position[i * 3], geo.position[i * 3 + 1], geo.position[i * 3 + 2]};
+  const float chord = kRadius * std::cos(kTurn / 2);
+  for(int s = 1; s + 1 < kPoints - 1; s++)
+  {
+    const auto& mid = at[size_t(kMid + s * 2)];
+    EXPECT_NEAR(std::hypot(mid[0], mid[1]), kRadius, 0.1f * (kRadius - chord)) << s;
+  }
+  for(int s = 0; s < kPoints - 1; s++)
+  {
+    const auto& mid = at[size_t(kMid + (kPoints - 1 + s) * 2)];
+    EXPECT_NEAR(mid[0], 20.f, 1e-5f) << s;
+    EXPECT_NEAR(mid[1], -(float(s) + 0.5f), 1e-5f) << s;
+  }
+}
+
 // A strand's width grows in from its root over 6% of it, and over no more than 1 cm: as a share alone,
 // 60 cm hair stayed under its width for 3.6 cm, and the crown looked thin.
 TEST(Skin, ALongStrandReachesItsWidthWithinACentimetre)

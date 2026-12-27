@@ -615,6 +615,7 @@ bool GltfRenderer::syncRetainedScene(VkCommandBuffer cmd)
       m_blasTimedFrame = m_trailFrames;
     }
   }
+  m_resources.retainedGpu->setStandIns(m_resources.settings.renderSystem == RenderingMode::eRasterizer && m_rasterizer.standIns());
   const rs::SyncResult result = m_resources.retainedGpu->sync(cmd, *m_resources.retainedScene);
   {
     // the frame's memory and what its sync did, for what a lost device leaves in the log

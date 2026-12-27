@@ -27,6 +27,17 @@ float rayOpacity(uint instance, uint primitive, uint triangle, float2 b, float3 
          * (1.0 - transmission);
 }
 
+// How much a strand of hair stops of the light that goes through it on its way to something. A ray meets the few wide
+// ones that stand in for all (rs::SubmeshUse), so each is a layer of the hair: light comes a few of them deep, less and
+// less of it, and doesn't end at the first.
+static const float HAIR_LAYER = 0.4;
+
+float hairLayer(uint instance)
+{
+  const int m = max(0, pushConst.gltfScene->renderNodes[instance].materialID);
+  return pushConst.gltfScene->materials[m].hairFactor > 0.0 && pushConst.gltfScene->materials[m].hairRootWidth > 0.0 ? HAIR_LAYER : 1.0;
+}
+
 // `mask`: the TLAS instances it can meet (shaderio.h INSTANCE_MASK_*)
 float rayVisibility(float3 origin, float3 dir, float maxT, uint mask)
 {
@@ -46,7 +57,7 @@ float rayVisibility(float3 origin, float3 dir, float maxT, uint mask)
     if(q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
       continue;
     const float opacity = rayOpacity(q.CandidateInstanceIndex(), q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                     q.CandidateTriangleBarycentrics(), dir);
+                                     q.CandidateTriangleBarycentrics(), dir) * hairLayer(q.CandidateInstanceIndex());
     if(opacity >= 0.999)
     {
       q.CommitNonOpaqueTriangleHit();  // the search ends here (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)

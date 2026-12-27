@@ -1114,6 +1114,7 @@ uint32_t Residency::acquirePrim(const RetainedScene& scene, MeshId id, uint32_t 
   prim.mesh       = id;
   prim.drawer     = drawer;
   prim.submesh    = submesh;
+  prim.use        = record.submeshes[submesh].use;
   prim.indexCount = run.indexCount;
   prim.users      = 1;
   const std::span<const uint32_t> indices(record.indices.data() + run.firstIndex, run.indexCount);
@@ -3526,6 +3527,8 @@ SyncResult Residency::sync(RetainedScene& scene)
   // a textured emitter's texels being averaged: the table takes them when they come
   const bool texelsAsked = !m_texelAsks.empty();
   const bool parkedChanged = std::exchange(m_parkedChanged, false);
+  // who meets what of a mesh with a stand-in is another matter now: as if its materials' bits had changed
+  const bool standInsChanged = m_standInsAsked.value_or(m_options.standIns) != m_options.standIns;
   // what a large chain worked in goes once nothing has posed for a while
   constexpr uint64_t kChainScratchIdleFrames = 600;
   if(m_chainScratch && m_gpu.frame() > m_chainScratchUsed + kChainScratchIdleFrames)
@@ -3574,10 +3577,23 @@ SyncResult Residency::sync(RetainedScene& scene)
     return it == m_meshes.end() || !it->second.reshapedAt || m_gpu.frame() >= *it->second.reshapedAt + m_options.reshapeGapFrames;
   });
   if(!fresh && changes.empty() && !emissiveSettled && !retryHeld && !motionToSettle && !staticRested && !compacting && !imagesAsked && !parkedChanged && !settleBuild && !liveAsleep && !texelsAsked
-     && m_arriving.empty() && !reshapeDue)
+     && !standInsChanged && m_arriving.empty() && !reshapeDue)
     return result;
   // what follows overwrites rows, streams, BLASes and the TLAS the frames in flight may still read
   m_gpu.barrier(GpuBarrier::eFrameToWrite);
+  if(standInsChanged)
+  {
+    m_options.standIns       = *m_standInsAsked;
+    m_bitsChanged            = true;
+    result.visibilityChanged = true;
+    for(std::optional<Prim>& prim : m_prims)
+      if(prim && prim->blas && !traced(*prim))
+      {
+        retireAccel(prim->blas, "no ray meets it any more");
+        prim->blas       = {};
+        prim->compacting = false;
+      }
+  }
   result.appearanceEdited = !changes.materials.empty() || !changes.lights.empty();
   // motion: what moved last sync was drawn where it is now, and positions written last sync are
   // copied before anything writes them again
@@ -4450,13 +4466,15 @@ void Residency::syncHairs(RetainedScene& scene, SyncResult& result)
         hair.due    = true;
         // its BLASes, refitted every frame, built again once a while as it moves (what reshapeGapFrames
         // gives a mesh whose vertices are uploaded: nothing of the GPU's shape is read here to say how far)
-        if(m_gpu.frame() >= hair.rebuiltAt + m_options.reshapeGapFrames)
-        {
+        const bool whole   = m_gpu.frame() >= hair.rebuiltAt + m_options.reshapeGapFrames;
+        const bool standIn = m_gpu.frame() >= hair.standInAt + m_options.standInGapFrames;
+        if(whole)
           hair.rebuiltAt = m_gpu.frame();
-          for(int32_t p : m_drawers.find(key)->second.prims)
-            if(p >= 0)
-              m_prims[size_t(p)]->outgrown = true;
-        }
+        if(standIn)
+          hair.standInAt = m_gpu.frame();
+        for(int32_t p : m_drawers.find(key)->second.prims)
+          if(p >= 0 && (m_prims[size_t(p)]->use == SubmeshUse::eTraced ? standIn : whole))
+            m_prims[size_t(p)]->outgrown = true;
       }
       else if(hair.awake)
       {
@@ -4634,7 +4652,7 @@ void Residency::syncRows(RetainedScene& scene, const SceneChanges& changes, Sync
   std::set<uint32_t>    prims;
   std::vector<uint32_t> builds;
   for(uint32_t p = 0; p < m_prims.size(); p++)
-    if(m_prims[p] && !m_prims[p]->blas)
+    if(m_prims[p] && !m_prims[p]->blas && traced(*m_prims[p]))
     {
       builds.push_back(p);
       prims.insert(p);
@@ -4836,7 +4854,9 @@ void Residency::buildTlas()
       const nvvkgltf::MaterialBits& bits = m_materialStates[inst->materialSlot]->bits;
       row.mask = nvvkgltf::instanceMaskOf(bits, inst->offCamera, inst->link.unshadowed, inst->link.shadowless);
       row.flags                          = bits.instanceFlags;
-      if(inst->shown)
+      if(m_prims[inst->prim]->use == SubmeshUse::eTraced)
+        row.mask &= uint8_t(~INSTANCE_MASK_CAMERA);
+      if(inst->shown && this->traced(*m_prims[inst->prim]))
         row.blas = m_prims[inst->prim]->blas;
     }
     if(every || moved || row.customIndex != was.customIndex || row.mask != was.mask || row.flags != was.flags || row.blas != was.blas)

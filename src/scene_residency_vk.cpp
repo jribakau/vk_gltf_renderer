@@ -1804,8 +1804,8 @@ SceneGpuView::DrawRecord RetainedSceneVk::drawRecord(uint32_t renderNode) const
           .indexCount   = prim->indexCount,
           .materialID   = int32_t(inst->materialSlot),
           .renderPrimID = int32_t(inst->prim),
-          .visible      = inst->shown && !inst->offCamera,
-          .castsShadow  = inst->shown && !inst->link.shadowless};
+          .visible      = inst->shown && !inst->offCamera && prim->use != SubmeshUse::eTraced,
+          .castsShadow  = inst->shown && !inst->link.shadowless && m_residency.traced(*prim)};
 }
 
 std::optional<glm::vec3> RetainedSceneVk::worldCentre(uint32_t renderNode) const

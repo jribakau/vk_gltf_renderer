@@ -406,8 +406,9 @@ std::vector<std::string> checkResidency(RetainedScene& scene, const Residency& r
     if(s < tlas->rows.size())
     {
       const TlasRow& row = tlas->rows[s];
-      if(row.blas != (item.shown ? prim->blas : AccelHandle{}))
-        out.push_back(at("I1", s) + (item.shown ? "its TLAS row does not reference its prim's BLAS" : "a hidden instance's TLAS row references a BLAS"));
+      const bool met = item.shown && residency.traced(*prim);
+      if(row.blas != (met ? prim->blas : AccelHandle{}))
+        out.push_back(at("I1", s) + (met ? "its TLAS row does not reference its prim's BLAS" : "a hidden instance's TLAS row references a BLAS, or one's that no ray meets"));
       for(int r = 0; r < 3; r++)
         for(int c = 0; c < 4; c++)
           if(row.transform[r][c] != item.world[c][r])
@@ -421,7 +422,7 @@ std::vector<std::string> checkResidency(RetainedScene& scene, const Residency& r
       if(const fv::mat::Material* payload = drawnPayload(scene, residency, item.material))
       {
         const nvvkgltf::MaterialBits bits = nvvkgltf::materialBits(*payload);
-        if(row.mask != nvvkgltf::instanceMaskOf(bits, item.offCamera, item.link.unshadowed) || row.flags != bits.instanceFlags)
+        if(row.mask != nvvkgltf::instanceMaskOf(bits, item.offCamera || prim->use == SubmeshUse::eTraced, item.link.unshadowed) || row.flags != bits.instanceFlags)
           out.push_back(at("I1", s) + "its TLAS mask or flags are not its material's (less the camera's bit off camera, and its linked lamps' shadow bits)");
       }
     }
@@ -585,7 +586,12 @@ std::vector<std::string> checkResidency(RetainedScene& scene, const Residency& r
     if(run.indexCount && (prim->boundsMin != lo || prim->boundsMax != hi))
       out.push_back(at("I3", p) + "its bounds are not its vertices'");
     const FakeGpuBackend::Blas* blas = gpu.blas(prim->blas);
-    if(!blas)
+    if(!residency.traced(*prim))
+    {
+      if(blas)
+        out.push_back(at("I1", p) + "it has a BLAS that no ray meets");
+    }
+    else if(!blas)
       out.push_back(at("I1", p) + "its BLAS is not built");
     else if(blas->contentHash != gpu.contentHash(prim->input))
       out.push_back(at("I3", p) + "its BLAS was built from other bytes than its buffers hold");

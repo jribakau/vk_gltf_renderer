@@ -1054,7 +1054,8 @@ carries what is lowered; `src/lib/native/quality.ts` joins it with the wardrobe'
 
 ### `FV_materials_hair`: a fibre on a ribbon
 
-OmniHair strand hair is drawn as flat ribbons. The path tracer shades those with a fibre BSDF
+OmniHair strand hair is drawn as flat ribbons, straight from point to point, or on a curve through a strand's points
+where its maker asks for it (`mesh::Lines::curved`). The path tracer shades those with a fibre BSDF
 (Chiang's R, TT and TRT lobes, plus the remaining orders, averaged across the fibre) instead of a
 dielectric sheet. The strand direction is the ribbon's own bitangent, so each hit follows its own
 strand. It runs root to tip, as the cuticle's tilt shifts the highlights along it: the mesh's
@@ -1139,7 +1140,12 @@ steps by how far the frame is past the last, the root on this frame's scalp, and
 vertex) makes every strand point from those into the cage the refinement reads, at the spans and shares
 along its leads made once with the tables (`GpuTables::cageLead`, `cageShare`: a vertex searching its
 leads' points each frame cost about 0.6 ms more GPU a frame on a 1.4M-point hair). The BLASes are refitted from it,
-built again every `reshapeGapFrames` while it moves and once as it comes to rest.
+built again every `reshapeGapFrames` while it moves (a stand-in's, below, every `standInGapFrames`) and once as it comes to rest.
+
+**What rays meet of it** (`rs::SubmeshUse`): a hair that swings is a large BLAS to refit each frame, and slow to trace once it is
+out of the shape it was built in. A mesh can have a second submesh of a few wide strands through the same cage vertices, so that
+they are wherever the hair is and nothing of them is simulated. With `rasterStandIns` the rasterizer's rays and shadow map meet
+those alone and the camera the rest, which then has no BLAS. The path tracer traces the hair itself, and the few are not there.
 
 **The free motion** (`HairStep::whole`, the game's; Figure Viewer doesn't ask for it): the same passes with other math
 (`hairStepWhole`, `hairFollowWhole`), so that a strand swings along all of its length and not mostly at its tip. The pull to the
@@ -1341,10 +1347,14 @@ is opaque, says how rough it is there. The path tracer has neither.
 - **A strand is drawn no thinner than `rasterHairWidth` pixels** where its material says how wide it is and DLSS runs
   (`widenedHair`, [`shaders/gltf_raster.slang`](../shaders/gltf_raster.slang)): its ribbon turned to the eye and widened. As thin
   as it is, it would break up into dots that no temporal filter can follow. Far off, where it is widened the most, it is
-  left out of some of its pixels, others every frame, so that the hair doesn't thicken with distance. The shadow map, the rays and the path tracer keep its
-  own width. After DLSS, `HairBlur` ([`src/hair_blur.hpp`](../src/hair_blur.hpp)) softens the hair alone by less than a
+  left out of some of its pixels, others every frame, so that the hair doesn't thicken with distance, and so is the last part of
+  one near by, which thins out to a point. The shadow map, the rays and the path tracer keep the ribbons' own width. After DLSS, `HairBlur` ([`src/hair_blur.hpp`](../src/hair_blur.hpp)) softens the hair alone by less than a
   pixel (`rasterHairBlur`), where the prepass's motion image says that hair is. Each is off at 0.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
+- **Hair shades itself layer by layer.** A shadow or occlusion ray through hair loses a part of its light at each strand it
+  meets (`hairLayer`, [`shaders/scene_rays.h.slang`](../shaders/scene_rays.h.slang)) and doesn't end at the first, so light
+  fades into the hair. A strand near the eye gets the sun by such a ray, and by the map only what is further off
+  (`hairShadow`, `shaders/gltf_raster.slang`); beyond that it goes by the map alone.
 - **A highlight is widened by how much the normal turns within a pixel** (`steadyRoughness`), on every surface.
 
 **What it does not draw yet**, all of it the path tracer's alone: reflections of the

@@ -330,6 +330,7 @@ public:
   void setBlasScratchBudget(VkDeviceSize bytes) { m_gpu.setBlasScratchBudget(bytes); }
   // textureGraceMB: the decoded images nothing samples that stay for the next replace or edit
   void setTextureGrace(VkDeviceSize bytes) { m_residency.setTextureGrace(bytes); }
+  void setStandIns(bool on) { m_residency.setStandIns(on); }
   // blasRefitsBeforeRebuild: a BLAS refitted this many times is built again (0: never)
   void setRefitsBeforeRebuild(uint32_t refits) { m_residency.setRefitsBeforeRebuild(refits); }
   // blasCompactStatic: static BLASes built from now on are compacted

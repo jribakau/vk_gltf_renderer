@@ -601,12 +601,39 @@ Strands strandRibbons(const MeshInput& m)
   for(size_t s = 0; s < segments.size(); s++)
     for(int j = 0; j < kInner; j++)
     {
-      const int   c = segments[s][0], mid = inner(s, j);
+      const int   c = segments[s][0], l = segments[s][1], mid = inner(s, j);
       const float t = float(j + 1) / kPieces;
+      // The points about it and what each counts for. Curved, those of a Catmull-Rom spline, which past an
+      // end of the line goes on as it came
+      std::array<std::pair<int, float>, 4> by{{{c, 1.f - t}, {c + 1, t}, {-1, 0.f}, {-1, 0.f}}};
+      if(m.lines->curved)
+      {
+        const float before = t * (-0.5f + t * (1.f - 0.5f * t)), after = t * t * (-0.5f + 0.5f * t);
+        by[0].second = 1.f + t * t * (-2.5f + 1.5f * t);
+        by[1].second = t * (0.5f + t * (2.f - 1.5f * t));
+        if(c > L.start[l] && ok(c - 1))
+          by[2] = {c - 1, before};
+        else
+        {
+          by[0].second += 2.f * before;
+          by[1].second -= before;
+        }
+        if(c + 2 < L.start[l + 1] && ok(c + 2))
+          by[3] = {c + 2, after};
+        else
+        {
+          by[1].second += 2.f * after;
+          by[0].second -= after;
+        }
+      }
       for(int k = 0; k < 2; k++)
       {
-        stencil.col.insert(stencil.col.end(), {L.verts[c], L.verts[c + 1]});
-        stencil.weight.insert(stencil.weight.end(), {1.f - t, t});
+        for(const auto& [point, weight] : by)
+          if(point >= 0)
+          {
+            stencil.col.push_back(L.verts[point]);
+            stencil.weight.push_back(weight);
+          }
         stencil.rowStart[mid * 2 + k + 1] = int(stencil.col.size());
       }
     }
