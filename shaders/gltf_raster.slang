@@ -683,6 +683,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   const float eyeCoat = steadyRoughness(float2(pbrMat.clearcoatRoughness * pbrMat.clearcoatRoughness), eye.cornea).x;
   if(eye.on)
     pbrMat.Nc = eye.cornea;  // (it is smooth: the picture's bumps are the white's)
+  // Skin is opaque, and the alpha of its vertices free to say how rough it is there to what its picture has: an oily nose
+  if(pushConst.frameInfo.rasterPeople > 0 && isRasterSkin(material))
+    pbrMat.roughness *= hit.color.a * hit.color.a;
   pbrMat.roughness = steadyRoughness(pbrMat.roughness, pbrMat.N);
 
   output.color.xyz = pbrMat.baseColor;
@@ -871,6 +874,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
 #else
     contribution += evalRasterIBL(pbrMat, V, ibl, dttThickness, f_specular_transmission, haveTransmissionSample, diffuseAO, specAO);
 #endif
+
+    if(pushConst.frameInfo.rasterPeople > 0 && max3(pbrMat.sheenColor) > 0.0)
+      contribution += clothAbout(pbrMat, V, ibl, diffuseAO);
 
     // KHR_materials_scatter needs no separate term here: evaluateMaterial() maps it onto the
     // diffuse-transmission / diffuse-reflection lobes for the raster pipeline (the spec's

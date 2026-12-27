@@ -1301,6 +1301,8 @@ show, so read their values with `dlssQuality` off.
 
 **People** ([`shaders/raster_character.h.slang`](../shaders/raster_character.h.slang)) are shaded by what they are
 made of, in the fragment itself: no pass blurs the picture. `rasterPeople` leaves out the rays they take, or all of it.
+Cloth with a sheen also lets the light behind it through its fuzz (`clothAbout`), and the alpha of a skin's vertices, which
+is opaque, says how rough it is there. The path tracer has neither.
 
 - **Skin** is a material that scatters, has a scatter distance and does not transmit. A lamp's light spreads round
   its curves and into a shadow's edge, red the furthest, by the path tracer's own profile

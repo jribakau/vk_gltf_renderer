@@ -133,6 +133,18 @@ float3 skinAbout(PbrMaterial mat, RasterSkin skin, float3 V, RasterIbl ibl, floa
          + (light * mat.baseColor + back) * diffuseOcclusion * (1.0 - F);
 }
 
+// ---------- Cloth ----------
+
+// The fuzz on cloth lets light from behind it through, most along the outline (Charlie's sheen has only what it sends
+// back): black clothes against a lit room have a bright edge, and are no hole in the picture
+static const float CLOTH_FACING = 0.4;   // of the sheen's colour, where cloth faces the eye
+static const float CLOTH_EDGE   = 4.0;   // ... and at its outline
+float3 clothAbout(PbrMaterial mat, float3 V, RasterIbl ibl, float3 occlusion)
+{
+  const float away = 1.0 - clampedDot(mat.N, V);
+  return ibl.diffuse(-V) * mat.sheenColor * (CLOTH_FACING + CLOTH_EDGE * away * away * away) * occlusion;
+}
+
 // ---------- Eyes ----------
 
 static const float EYE_IOR = 1.376;  // the cornea's
