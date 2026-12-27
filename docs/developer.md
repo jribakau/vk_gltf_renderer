@@ -1353,6 +1353,9 @@ is opaque, says how rough it is there. The path tracer has neither.
   left out of some of its pixels, others every frame, so that the hair doesn't thicken with distance, and so is the last part of
   one near by, which thins out to a point. The shadow map, the rays and the path tracer keep the ribbons' own width. After DLSS, `HairBlur` ([`src/hair_blur.hpp`](../src/hair_blur.hpp)) softens the hair alone by less than a
   pixel (`rasterHairBlur`), where the prepass's motion image says that hair is. Each is off at 0.
+- **A strand drawn wider than it is gets half of a lamp's light** (`hairDepthLit`, `shaders/hair_shade.h.slang`): it stands for the
+  strands that are seen between and behind the topmost ones, and those have others over them. The shadow rays don't know, as
+  they set out from the strand that is drawn. Without it black hair by a lamp was twice as bright as the path tracer's.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
 - **Hair shades itself layer by layer.** A shadow or occlusion ray through hair loses a part of its light at each strand it
   meets (`hairLayer`, [`shaders/scene_rays.h.slang`](../shaders/scene_rays.h.slang)) and doesn't end at the first, so light

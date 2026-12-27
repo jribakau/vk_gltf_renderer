@@ -248,11 +248,12 @@ float eyeOpen(HitState hit, float3 r)
 static const float HAIR_OPEN = 0.65;
 static const float HAIR_DEEP = 0.2;
 
-// What a lamp of `lux` along `L` does to a strand. (The fibre's terms have the cosine in them.)
-float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux)
+// What a lamp of `lux` along `L` does to a strand drawn 1 / `own` times as wide as it is. (The fibre's terms have the
+// cosine in them.)
+float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux, float own)
 {
   const float3 f = hairAcross(V, L, hair);
-  return any(isnan(f)) ? float3(0.0) : lux * f;
+  return any(isnan(f)) ? float3(0.0) : lux * f * hairDepthLit(own);
 }
 
 // The light about it, `open` of it not kept off by the rest of her hair: what the strand throws back of the

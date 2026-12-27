@@ -244,3 +244,22 @@ TEST(HairShade, IsTheMeanAcrossTheFibre)
     EXPECT_LT(off / all, 0.3);
   }
 }
+
+// Hair is seen some way in, where the strands before it keep half of a lamp's light off: against strands laid at random,
+// looked at and lit from the same side of a highlight. A strand drawn as wide as it is has its own shadow and no share of this
+TEST(HairShade, HalfTheLightReachesWhatIsSeenOfDeepHair)
+{
+  std::mt19937                          random(3);
+  std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+  // depths of what is seen, and whether the light gets that far, along ways in that are as thick
+  int lit = 0;
+  constexpr int kSeen = 200000;
+  for(int i = 0; i < kSeen; i++)
+  {
+    const float seen = -std::log(1.0F - unit(random)), light = -std::log(1.0F - unit(random));
+    lit += light > seen;
+  }
+  EXPECT_NEAR(hairDepthLit(0.0F), float(lit) / kSeen, 0.005F);
+  EXPECT_FLOAT_EQ(hairDepthLit(1.0F), 1.0F);
+  EXPECT_LT(hairDepthLit(0.05F), hairDepthLit(0.5F));
+}

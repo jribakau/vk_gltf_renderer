@@ -433,7 +433,7 @@ struct VertexOutput
   float4 currClipUnjit;  // Current-frame unjittered clip-space position
   float4 prevClipUnjit;  // Previous-frame unjittered clip-space position
 #endif
-  float  hairShare;  // of the pixels it covers, how many a strand of hair shows in (widenedHair); 1 for all else
+  float  hairOwn;        // how wide a strand of hair is over how wide it is drawn (widenedHair); 1 for all else
 };
 
 // Define the final output of the fragment shader. Color attachments:
@@ -621,7 +621,7 @@ static const float kHairFills = 20.0;
 struct HairRibbon
 {
   float3 shift = float3(0.0);  // how far to move the vertex, in the world
-  float  share = 1.0;          // of the pixels it covers, how many it shows in
+  float  own   = 1.0;          // its width over the one it is drawn at
 };
 
 HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
@@ -662,15 +662,16 @@ HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
   const float drawn = max(half_, 0.5 * least * pixel);
   const float edge  = uv.x < 0.5 ? -1.0 : 1.0;
   ribbon.shift      = (normalize(side) * drawn - across * own) * edge;
-  ribbon.share      = min(1.0, kHairFills * half_ / max(drawn, 1e-9));
+  ribbon.own        = half_ / max(drawn, 1e-9);
 #endif
   return ribbon;
 }
 
 // Whether a strand leaves this pixel out this frame. Each piece of one by a chance of its own: two that lie over each
 // other fill a pixel for what both are worth
-bool hairLeftOut(float share, float2 pixel, uint primitiveID)
+bool hairLeftOut(float ofItself, float2 pixel, uint primitiveID)
 {
+  const float share = min(1.0, kHairFills * ofItself);  // of the pixels it covers, how many it shows in
   if(share >= 1.0)
     return false;
   const float own = frac(float((primitiveID >> 1) & 0xFFFF) * 0.61803399);  // (two triangles to a piece)
@@ -701,7 +702,7 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
 
   VertexOutput output;
   output.worldPos  = pos;
-  output.hairShare = hair.share;
+  output.hairOwn   = hair.own;
 
 #ifdef HAS_DLSS_MOTION
   // DLSS path: emit unjittered clip-space positions for fragment-side MV calc, then
@@ -754,7 +755,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // Here, before any branch: it takes screen-space derivatives
   const float2 shadowSlope = shadowReceiverSlope(input.worldPos);
   // (the prepass has left these out of the depth that this is tested against)
-  if(pushConst.prepassDepth == 0 && hairLeftOut(input.hairShare, input.position.xy, primitiveID))
+  if(pushConst.prepassDepth == 0 && hairLeftOut(input.hairOwn, input.position.xy, primitiveID))
     discard;
 
   // Setting up scene info
@@ -1035,7 +1036,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       const float3 toGlow = seen.dir * max(distance(glow.center, hit.pos), 1e-3);
       if(isHair)
       {
-        contribution += hairLit(hair, V, seen.dir, lux);
+        contribution += hairLit(hair, V, seen.dir, lux, input.hairOwn);
         continue;
       }
       if(skin.on)
@@ -1087,7 +1088,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       continue;
     if(isHair)
     {
-      contribution += hairLit(hair, V, -contrib.incidentVector, contrib.intensity);
+      contribution += hairLit(hair, V, -contrib.incidentVector, contrib.intensity, input.hairOwn);
       continue;
     }
 
@@ -1191,7 +1192,7 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
   // Derivatives first, where control flow is uniform: within a triangle they lie in its plane
   const float3      n0       = cross(ddx(input.worldPos), ddy(input.worldPos));
   GltfShadeMaterial material = pushConst.gltfScene->materials[pushConst.materialID];
-  if(hairLeftOut(input.hairShare, input.position.xy, primitiveID))
+  if(hairLeftOut(input.hairOwn, input.position.xy, primitiveID))
     discard;
   // Blended and transmitting surfaces are the blend pass's (a cornea is in both an opaque bucket
   // and that one): their depth here would hide the iris behind them from the main pass's EQUAL test

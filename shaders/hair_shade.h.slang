@@ -50,4 +50,16 @@ inline void hairShares(float sinThetaO, HairHit hair, NVSHADERS_OUT_TYPE(float3)
   through               = (a.ap[1] + b.ap[1]) * 0.5F;
 }
 
+// How much of a lamp's light reaches the strands that are seen of hair many strands deep. An eye sees some way into it,
+// and what it sees there has others over it, which the light has to get past as well. Where the hair faces half way
+// between eye and lamp, as it does in a highlight, either way in is as thick, and it comes to a half: the mean of
+// e^-x, the light, over e^-x, what is seen. That is for a strand drawn far wider than it is, which hides those behind it and so
+// stands for them. `own` is its real width over that: at 1 the deeper ones are seen themselves, each in its own shadow.
+static const float HAIR_DEPTH_LIT = 0.5F;
+
+inline float hairDepthLit(float own)
+{
+  return HAIR_DEPTH_LIT + (1.0F - HAIR_DEPTH_LIT) * clamp(own, 0.0F, 1.0F);
+}
+
 #endif  // HAIR_SHADE_H_SLANG
