@@ -86,6 +86,7 @@ public:
     uint32_t                        samplerBinding    = 0;
     uint32_t                        maxTextures       = 0;
     uint32_t                        maxSamplers       = 0;
+    float                           materialAnisotropy = 1.0F;  // >1 only with samplerAnisotropy enabled
     VkDeviceSize                    blasScratchBudget = 512ull << 20;  // blasScratchBudgetMB
     bool                            generateMipmaps   = true;
     // VK_KHR_opacity_micromap available and on (Settings::opacityMicromapSupported)

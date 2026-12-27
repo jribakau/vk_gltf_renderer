@@ -28,6 +28,8 @@ struct RendererRunInfo
   std::string name;
   // Opens a window unless --headless is given; off, the run is always headless
   bool windowed = false;
+  // Requested anisotropy for trilinear material maps, applied when a scene's samplers are built.
+  float materialAnisotropy = 1.0F;
   // Arguments that stand before the command line's own, which win: the program's defaults ("--name", "value")
   std::vector<std::string> defaults;
   // The program's own parameters, before the command line is read

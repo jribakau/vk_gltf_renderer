@@ -131,6 +131,24 @@ TEST(ResidencyVkUtil, AGltfSamplerAsVulkan)
   EXPECT_EQ(odd.addressModeU, VK_SAMPLER_ADDRESS_MODE_REPEAT);
 }
 
+TEST(ResidencyVkUtil, MaterialAnisotropyRespectsNearestFilters)
+{
+  EXPECT_FALSE(gltfSamplerCreateInfo({}).anisotropyEnable);
+  const auto road = gltfSamplerCreateInfo({}, 4.0F);
+  EXPECT_TRUE(road.anisotropyEnable);
+  EXPECT_EQ(road.maxAnisotropy, 4.0F);
+  EXPECT_EQ(road.maxLod, VK_LOD_CLAMP_NONE);
+  EXPECT_EQ(road.mipLodBias, 0.0F);
+
+  const auto clamped = gltfSamplerCreateInfo({.minFilter = TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR,
+                                             .wrapT = TINYGLTF_TEXTURE_WRAP_CLAMP_TO_EDGE}, 2.0F);
+  EXPECT_TRUE(clamped.anisotropyEnable);
+  EXPECT_EQ(clamped.addressModeV, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+  EXPECT_FALSE(gltfSamplerCreateInfo({.magFilter = TINYGLTF_TEXTURE_FILTER_NEAREST}, 4.0F).anisotropyEnable);
+  EXPECT_FALSE(gltfSamplerCreateInfo({.minFilter = TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_LINEAR}, 4.0F).anisotropyEnable);
+  EXPECT_FALSE(gltfSamplerCreateInfo({.minFilter = TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_NEAREST}, 4.0F).anisotropyEnable);
+}
+
 // The GPU build lines: each kind's spans summed, a span that read back out of order counted as 0,
 // and stamps missing for a span leave it out
 TEST(ResidencyVkUtil, BuildSpansSumPerKind)

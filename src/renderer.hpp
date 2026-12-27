@@ -116,6 +116,7 @@ public:
   void uploadHdrEnvironment(EnvImage&& envImage, const std::filesystem::path& sourceFile);
   std::shared_ptr<nvutils::CameraManipulator> getCameraManipulator() override { return m_cameraManip; }
   void                                        setDlssHardwareAvailability(bool rrAvailable, bool srAvailable);
+  void                                        setMaterialAnisotropy(float ratio) { m_materialAnisotropy = ratio; }
   void                                        setSerAvailable(bool available);
   void                                        setShaderClockAvailable(bool available);
   void                                        setDeviceExtensions(std::vector<std::string> extensions);
@@ -745,6 +746,8 @@ private:
 
   uint32_t m_maxTextures{100'000U};  // Maximum number of material images (eTextures SAMPLED_IMAGE array)
   uint32_t m_maxSamplers{0U};        // Maximum number of samplers (eSamplers SAMPLER array); set from device limits
+
+  float    m_materialAnisotropy{1.0F};
 
   Resources             m_resources;
   std::filesystem::path m_cacheDir;   // --cacheDir, applied to the path tracer before onAttach

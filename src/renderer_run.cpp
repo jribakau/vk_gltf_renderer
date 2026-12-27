@@ -572,6 +572,9 @@ int runRenderer(int argc, char** argv, const RendererRunInfo& info)
   elemGltfRenderer->setDlssHardwareAvailability(dlssRrHardwareAvailable, dlssSrHardwareAvailable);
 #endif
 
+  if(vkContext.getPhysicalDeviceFeatures().samplerAnisotropy)
+    elemGltfRenderer->setMaterialAnisotropy(info.materialAnisotropy);
+
   // SER is optional. Some drivers fill VkPhysicalDeviceRayTracingInvocationReorderPropertiesEXT
   // even without exposing the extension, so the path tracer must not trust that alone.
   elemGltfRenderer->setSerAvailable(vkContext.hasExtensionEnabled(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)

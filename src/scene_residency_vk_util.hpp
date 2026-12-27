@@ -42,7 +42,7 @@ VkAccelerationStructureInstanceKHR vkTlasInstance(const TlasRow& row, VkDeviceAd
 
 // glTF sampler values as a Vulkan sampler: unknown values fall back to glTF's defaults, a filter of
 // -1 (unset) to trilinear, and the LOD is never clamped (a texture with no sampler still mipmaps)
-VkSamplerCreateInfo gltfSamplerCreateInfo(const GpuSamplerDesc& desc);
+VkSamplerCreateInfo gltfSamplerCreateInfo(const GpuSamplerDesc& desc, float anisotropy = 1.0F);
 
 // The stages and accesses one of the backend's barriers waits on and releases
 struct VkBarrierScope
