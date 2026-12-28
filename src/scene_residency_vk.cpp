@@ -1746,14 +1746,16 @@ void RetainedSceneVk::afterSync(RetainedScene& scene, const SyncResult& result)
   m_lights.clear();
   for(const LightItem& item : scene.lightItems())
   {
-    LightInfo          info;
     const LightRecord* record = scene.light(item.light);
+    if(!item.shown && !(record && record->skySun))
+      continue;  // as in the light buffer, whose order this is
+    LightInfo info;
     info.worldMatrix          = item.world;
     if(record)
     {
       info.directional = record->payload.type == "directional";
       info.skySun      = record->skySun;
-      info.intensity   = item.shown ? record->payload.intensity : 0.0;  // as the light buffer holds it
+      info.intensity   = item.shown ? record->payload.intensity : 0.0;
       if(record->payload.color.size() == 3)
         info.maxColor = std::max({record->payload.color[0], record->payload.color[1], record->payload.color[2]});
     }

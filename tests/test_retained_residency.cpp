@@ -3098,7 +3098,7 @@ TEST(RetainedResidency, AFileAlreadyThereLetsGoOfWhatAWorkerDecodedForIt)
   std::filesystem::remove(file);
 }
 
-// Lights are dense in document order; a hidden one shines with nothing, and a moved one is packed
+// Lights are dense in document order; a hidden one is left out, and a moved one is packed
 // again where it went.
 TEST(RetainedResidency, LightsFollowTheirEntities)
 {
@@ -3118,10 +3118,10 @@ TEST(RetainedResidency, LightsFollowTheirEntities)
   gpu.beginFrame();
   EXPECT_TRUE(residency.sync(scene).changed);
   expectClean(scene, residency, gpu);
-  shaderio::GltfLight packed[2];
-  std::memcpy(packed, gpu.bytesAt(gpu.bufferAddress(residency.lightTable()), sizeof(packed)).data(), sizeof(packed));
-  EXPECT_EQ(packed[0].position, glm::vec3(0.f, 5.f, 0.f));
-  EXPECT_EQ(packed[1].intensity, 0.f);
+  EXPECT_EQ(residency.lightCount(), 1u);
+  shaderio::GltfLight packed;
+  std::memcpy(&packed, gpu.bytesAt(gpu.bufferAddress(residency.lightTable()), sizeof(packed)).data(), sizeof(packed));
+  EXPECT_EQ(packed.position, glm::vec3(0.f, 5.f, 0.f));
 
   // a light moved or hidden is a move, and a light more is another entity; a light's own values are an edit of the look
   scene.setLocal(sun, {});
@@ -3141,7 +3141,7 @@ TEST(RetainedResidency, LightsFollowTheirEntities)
   const SyncResult flash = residency.sync(scene);
   EXPECT_TRUE(flash.changed);
   EXPECT_FALSE(flash.dropsDlssHistory(true));
-  EXPECT_EQ(residency.lightCount(), 3u);
+  EXPECT_EQ(residency.lightCount(), 2u);  // (the lamp is still hidden)
   expectClean(scene, residency, gpu);
 }
 

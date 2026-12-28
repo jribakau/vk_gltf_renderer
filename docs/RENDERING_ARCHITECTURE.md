@@ -75,7 +75,7 @@ back to its pool, so a frame in flight never reads another object in a slot it d
 are sized by capacity (a power of two at or above the high-water mark); the shaders skip a hole
 (`kInvalidRenderNodeMapping`). Beside them the residency keeps: per material slot a
 `GltfShadeMaterial` row and a span of the texture-info table; texture and sampler slots (slot 0
-the defaults), one image per texture and colour space; dense lights in document order; the
+the defaults), one image per texture and colour space; dense lights in document order, those that are shown (and a sun, hidden or not); the
 emissive table over shown instances whose materials emit; per prim slot the address of its
 previous positions (at rest, its positions) and per instance slot its previous world (the DLSS
 motion tables); and the

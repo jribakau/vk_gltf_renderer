@@ -786,11 +786,13 @@ std::vector<std::string> checkResidency(RetainedScene& scene, const Residency& r
     if(residency.drawList(Residency::DrawList(l)) != lists[l])
       out.push_back("raster list " + std::to_string(l) + " is not the live instances by their materials");
 
-  // lights: dense, in document order, a hidden one at intensity 0
+  // lights: dense, in document order, without those that are hidden, but for a sun, at intensity 0
   std::vector<shaderio::GltfLight> lights;
   for(const LightItem& item : scene.lightItems())
   {
-    const LightRecord*  record = scene.light(item.light);
+    const LightRecord* record = scene.light(item.light);
+    if(!item.shown && !(record && record->skySun))
+      continue;
     shaderio::GltfLight light =
         record && record->ies ?
             nvvkgltf::packIesLight(item.world, int(record->ies->profile), record->ies->multiplier, record->ies->color) :

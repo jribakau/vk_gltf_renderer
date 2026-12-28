@@ -4944,13 +4944,17 @@ static bool fitBuffer(GpuBackend& gpu, BufferHandle& buffer, uint64_t bytes, con
   return true;
 }
 
-// Every light in document order; a hidden one (its entity or the light itself) shines with nothing
+// Every light that is shown, in document order. A hidden one (its entity or the light itself) is left out: each ray that
+// bounces goes through all there are, and a large level has most of its lamps in parts that are hidden. A hidden sun stays,
+// shining with nothing, or the sky would bring one of its own. RetainedSceneVk::lights() has the same ones in the same order
 void Residency::syncLights(RetainedScene& scene)
 {
   std::vector<shaderio::GltfLight> lights;
   for(const LightItem& item : scene.lightItems())
   {
-    const LightRecord*  record = scene.light(item.light);
+    const LightRecord* record = scene.light(item.light);
+    if(!item.shown && !(record && record->skySun))
+      continue;
     shaderio::GltfLight light =
         record && record->ies ?
             nvvkgltf::packIesLight(item.world, int(record->ies->profile), record->ies->multiplier, record->ies->color) :

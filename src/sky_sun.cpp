@@ -100,6 +100,17 @@ void SkySun::syncFromMarkedLight()
     }
 }
 
+// Where the marked sun is in the light buffer now that the scene was synced: a light before it that was hidden or shown
+// moves it on. Where it shines from is taken up with the next frame.
+void SkySun::findMarkedLight()
+{
+  if(m_lightIndex < 0 || !m_resources->retainedGpu)
+    return;
+  const std::vector<SceneGpuView::LightInfo> lights = m_resources->gpuView().lights();
+  const auto sun = std::ranges::find_if(lights, &SceneGpuView::LightInfo::skySun);
+  m_lightIndex   = sun == lights.end() ? -1 : int(sun - lights.begin());
+}
+
 // Light `lightIndex` of the light buffer, at `world`, is the sun: the sky follows it.
 void SkySun::adopt(int lightIndex, const glm::mat4& world)
 {

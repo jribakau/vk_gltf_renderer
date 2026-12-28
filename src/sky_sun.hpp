@@ -63,6 +63,7 @@ public:
   // own sun. Runs at the frame top, so moving that light -- gizmo, animation -- carries
   // the sky with it.
   void syncFromMarkedLight();
+  void findMarkedLight();
 
   // Point the sun along `toSun`, through whatever owns it, and report that it moved.
   void aim(const glm::vec3& toSun);

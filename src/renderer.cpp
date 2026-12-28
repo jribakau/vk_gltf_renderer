@@ -1168,6 +1168,7 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
   bool changed{false};
   changed |= m_pathTracer.pollStillDenoiser();  // DLSS-RR's still came on or went off
   changed |= syncRetainedScene(cmd);  // the clip, and the residency's sync of the host's edits
+  m_skySun.findMarkedLight();
 
   // The rain's frame and its shelter map, which the path tracer reads for where it rains on what, and
   // the drops drawn after it for where they fall: every frame while it rains, the scene as synced

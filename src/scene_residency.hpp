@@ -65,7 +65,7 @@
 //   and uploads only the material slots that changed, their rows and their spans. An edit whose
 //   payload needs a feature the live shader variant lacks (setShaderFeatures) is held: its slot keeps
 //   the row it had until a sync whose variant has them (D15).
-// - Lights are dense, in document order, packed again when one changes; the emissive table is
+// - The lights that are shown are dense, in document order, packed again when one changes; the emissive table is
 //   derived from the shown instances whose materials emit, built again in the frame its emitters
 //   or their slots change. An emitter's vertex writes (a dial, a drape) are the exception: the
 //   table's areas lag until the writes stop for emissiveSettleFrames, then it is built once.
