@@ -128,6 +128,8 @@ with the code, the code wins (fix the doc — see "Keep the docs true").
   ([docs/denoising.md](docs/denoising.md#dlss-hand-off)).
 - `src/gizmo_*` — transform gizmo, grid, overlays.
 - `shaders/*.slang` + `shaders/shaderio.h` — GPU code and host/device structs.
+- For skin roughness and how vertex alpha weights the two reflections under a lamp, see
+  [the rasterizer](docs/developer.md#the-rasterizer) and `rasterSkin` in `shaders/raster_character.h.slang`.
 - For strand orientation, absorption and the rasterizer's approximation of scattering between fibres, see
   [Fibre shading](docs/developer.md#fv_materials_hair-a-fibre-on-a-ribbon) and [the rasterizer](docs/developer.md#the-rasterizer).
 

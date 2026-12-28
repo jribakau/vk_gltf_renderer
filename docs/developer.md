@@ -1346,14 +1346,16 @@ show, so read their values with `dlssQuality` off.
 
 **People** ([`shaders/raster_character.h.slang`](../shaders/raster_character.h.slang)) are shaded by what they are
 made of, in the fragment itself: no pass blurs the picture, but for the hair (below). `rasterPeople` leaves out the rays they take, or all of it.
-Cloth with a sheen also lets the light behind it through its fuzz (`clothAbout`), and the alpha of a skin's vertices, which
-is opaque, says how rough it is there. The path tracer has neither.
+Cloth with a sheen also lets the light behind it through its fuzz (`clothAbout`). The path tracer handles cloth and skin separately.
 
 - **Skin** is a material that scatters, has a scatter distance and does not transmit. A lamp's light spreads round
   its curves and into a shadow's edge, red the furthest, by the path tracer's own profile
   ([`shaders/skin_shade.h.slang`](../shaders/skin_shade.h.slang), tested against the integral it stands for), and
   comes through where the skin is thin. How thick it is and how sharply it curves is the volume's thickness map, green
   and red. A skin without that map curves like a head and lets nothing through.
+  On opaque skin, vertex alpha scales roughness. Under direct light, `rasterSkin` also uses it to balance
+  the two GGX reflections in `skinLit`. Unpainted skin keeps an even mix. A light oil film favours the broad
+  reflection, and the oiliest areas favour the sharp one. Environment reflections still use a single roughness.
 - **An eye** is one mesh with a clear coat over it. The same map says how deep the iris lies, so it is seen refracted,
   and where the cornea is, whose bulge is worked out and is not in the mesh. Lids are too near for the half-resolution
   occlusion pass, so an eye traces its own shade and shadows. A lamp's glint is kept from sliding under the upper lid

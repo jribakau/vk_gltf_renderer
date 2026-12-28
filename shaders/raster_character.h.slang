@@ -40,6 +40,7 @@ struct RasterSkin
   float3 angle;    // skinAngle
   float3 soft;     // skinSoftening
   float3 through;  // what gets to this side of light on the other
+  float  broadShare;  // share of a lamp's reflection in the wider lobe
   float  thickness;  // metres
 };
 
@@ -65,6 +66,11 @@ RasterSkin rasterSkin(GltfShadeMaterial material, PbrMaterial mat, HitState hit)
   skin.rate      = skinSpreadRate(faceOnSingleScatterAlbedo(A), material.scatterDistance);
   skin.angle     = skinAngle(skin.rate, baked.x * SKIN_CURVES);
   skin.soft      = skinSoftening(material.scatterDistance, mapped ? PREVIEW_BUMP_SCALE : SKIN_WRINKLES);
+  // Vertex alpha scales the roughness of opaque skin. A light film gives a soft sheen,
+  // then the sharp reflection takes over at the oiliest spots. Keep unpainted skin as it was.
+  const float oil = 1.0 - hit.color.a;
+  const float broad = lerp(0.80, 0.18, smoothstep(0.15, 0.26, oil));
+  skin.broadShare = lerp(SKIN_BROAD_SHARE, broad, smoothstep(0.0, 0.10, oil));
   skin.thickness = material.thicknessFactor * baked.y;
   // (no thickness known, or all the map holds: too thick for any light)
   if(material.thicknessFactor > 0.0 && baked.y < 0.99)
@@ -126,7 +132,7 @@ float3 skinLit(PbrMaterial mat, RasterSkin skin, float3 V, float3 L, float3 lux,
     const float r     = sqrt(mat.roughness.y);
     const float tight = sphereLightAlpha(r * r * SKIN_TIGHT * SKIN_TIGHT, lightSinAlpha, VdotH);
     const float broad = sphereLightAlpha(min(r * r * SKIN_BROAD * SKIN_BROAD, 1.0), lightSinAlpha, VdotH);
-    film = lerp(D_GGX(NdotH, tight) * V_GGX(NdotL, NdotV, tight), D_GGX(NdotH, broad) * V_GGX(NdotL, NdotV, broad), SKIN_BROAD_SHARE)
+    film = lerp(D_GGX(NdotH, tight) * V_GGX(NdotL, NdotV, tight), D_GGX(NdotH, broad) * V_GGX(NdotL, NdotV, broad), skin.broadShare)
            * NdotL * lit;
   }
   return lux * (diffuse * (1.0 - F) + float3(film * F));
