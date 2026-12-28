@@ -1808,12 +1808,20 @@ SceneGpuView::DrawRecord RetainedSceneVk::drawRecord(uint32_t renderNode) const
     return {};
   // a deformed prim draws its drawer's output, which the deform passes wrote (its row says so too)
   const Residency::DrawerGpu* drawer = prim->drawer.isNone() ? nullptr : m_residency.drawer(prim->drawer, prim->mesh);
+  const auto* hair = prim->hairFollowers && drawer ? m_residency.hairGpu(prim->drawer, prim->mesh) : nullptr;
+  const auto* fibre = hair ? m_residency.shadeMaterial(inst->materialSlot) : nullptr;
   return {.vertexBuffer = m_gpu.vkBuffer(drawer ? drawer->positions : mesh->positions),
           .indexBuffer  = m_gpu.vkBuffer(prim->indices),
           .indexCount   = prim->indexCount,
           .materialID   = int32_t(inst->materialSlot),
           .renderPrimID = int32_t(inst->prim),
           .visible      = inst->shown && !inst->offCamera && prim->use != SubmeshUse::eTraced,
+          .hairFollowers = prim->hairFollowers,
+          .curvePoints = hair ? m_gpu.bufferAddress(hair->out) : 0,
+          .curvePointCount = hair ? hair->cageCount : 0,
+          .curveBuffer = hair ? m_gpu.vkBuffer(hair->out) : VK_NULL_HANDLE,
+          .curveWorld = fibre ? &inst->world : nullptr,
+          .curveWidths = fibre ? glm::vec2(fibre->hairRootWidth, fibre->hairTipWidth) : glm::vec2(0),
           .castsShadow  = inst->shown && !inst->link.shadowless && m_residency.traced(*prim)};
 }
 

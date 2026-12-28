@@ -321,6 +321,7 @@ public:
     EntityId     drawer;  // the entity it is deformed for; none: drawn from the mesh's own streams
     uint32_t     submesh = 0;
     SubmeshUse   use = SubmeshUse::eAll;
+    uint32_t     hairFollowers = 0;
     BufferHandle indices;
     uint32_t     indexCount = 0;
     AccelHandle  blas;
@@ -591,6 +592,11 @@ public:
   uint32_t        primHighWater() const { return uint32_t(m_prims.size()); }
   const MeshGpu*  meshGpu(MeshId mesh) const;
   const DrawerGpu* drawer(EntityId entity, MeshId mesh) const;
+  const HairGpu* hairGpu(EntityId entity, MeshId mesh) const
+  {
+    auto it = m_hairs.find({entity, mesh});
+    return it == m_hairs.end() ? nullptr : &it->second;
+  }
   const std::map<DrawerKey, DrawerGpu>& drawers() const { return m_drawers; }
   // the deform passes the last sync ran
   struct DeformCounts

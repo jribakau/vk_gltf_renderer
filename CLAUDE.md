@@ -22,7 +22,9 @@ Two render paths draw the same scene, chosen by the `renderSystem` setting (`src
   occlusion added up over frames, bounced light from probes, and DLSS Super Resolution. Figure Viewer removed it on
   2026-11-02 and has one path; **this fork keeps both on purpose**, so a merge from Figure Viewer must
   not take the removal again. What it draws and what it does not yet:
-  [docs/developer.md](docs/developer.md#the-rasterizer).
+  [docs/developer.md](docs/developer.md#the-rasterizer). Camera-only strand followers scale with
+  projected head size by default. The other cuts use retained ribbons. Both `rasterGroom` and `rasterStrands` read the simulation points. See [Strand followers](docs/RENDERING_ARCHITECTURE.md)
+  for their UV and motion contracts.
 
 C++20. Host and device share structs via `shaders/shaderio.h`.
 

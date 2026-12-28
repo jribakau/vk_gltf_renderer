@@ -433,6 +433,7 @@ struct VertexOutput
   float4 currClipUnjit;  // Current-frame unjittered clip-space position
   float4 prevClipUnjit;  // Previous-frame unjittered clip-space position
 #endif
+  float4 fibreDetail;    // tangent correction in world space, stable variation per follower
   float  hairOwn;        // how wide a strand of hair is over how wide it is drawn (widenedHair); 1 for all else
 };
 
@@ -607,6 +608,20 @@ float3 getIBLVolumeRefraction(float3   n,
   return attenuatedColor * baseColor;
 }
 
+// UV1 is constant across both edges of the ribbon. Give each follower
+// its own smooth curve in head space, in cm. Use the same offset for
+// current and previous vertices so the added fibres follow the parent.
+#include "curve_offset.h.slang"
+
+float3 followerOffset(uint vertexID, uint instanceID, float4x4 objectToWorld, out float4 detail)
+{
+  detail = float4(0);
+  if(instanceID == 0)
+    return float3(0);
+  const GltfRenderPrimitive prim = pushConst.gltfScene->renderPrimitives[pushConst.renderPrimID];
+  return curveOffset(prim.vertexBuffer.texCoord1[vertexID], prim.vertexBuffer.texCoord0[vertexID].y, instanceID, objectToWorld, detail);
+}
+
 // ---------- Hair thinner than a pixel ----------
 //
 // A strand is thinner than a pixel from any distance people are looked at from, and a pixel meets so thin a triangle
@@ -624,11 +639,13 @@ struct HairRibbon
   float  own   = 1.0;          // its width over the one it is drawn at
 };
 
-HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID)
+HairRibbon widenedHair(GltfRenderNode node, float3 pos, uint vertexID, uint instanceID)
 {
   HairRibbon ribbon = {};
 #if MAT_EXT_HAIR
-  const float least = pushConst.frameInfo.rasterHairWidth;
+  // Keep one continuous parent for temporal reconstruction. The extra fibres
+  // may be subpixel so overlapping strands still leave fine separations.
+  const float least = pushConst.frameInfo.rasterHairWidth * (instanceID == 0 ? 1.0 : 0.62);
   if(least <= 0.0)
     return ribbon;
   const float root = pushConst.gltfScene->materials[pushConst.materialID].hairRootWidth;
@@ -691,18 +708,21 @@ bool hairLeftOut(float ofItself, float2 pixel, uint primitiveID)
 // motion reads too). A null table, or a primitive's null row, means it has not moved that way.
 //------------------------------------------------------------------------------
 [shader("vertex")]
-VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
+VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID, uint instanceID: SV_InstanceID)
 {
   GltfRenderNode renderNode = pushConst.gltfScene.renderNodes[pushConst.renderNodeID];
 
-  float3 pos = mul(float4(input.position, 1.0), renderNode.objectToWorld).xyz;
+  float4 detail = {};
+  const float3 follower = followerOffset(vertexID, instanceID, renderNode.objectToWorld, detail);
+  float3 pos = mul(float4(input.position + follower, 1.0), renderNode.objectToWorld).xyz;
 
-  const HairRibbon hair = widenedHair(renderNode, pos, vertexID);
+  const HairRibbon hair = widenedHair(renderNode, pos, vertexID, instanceID);
   pos += hair.shift;
 
   VertexOutput output;
   output.worldPos  = pos;
   output.hairOwn   = hair.own;
+  output.fibreDetail = detail;
 
 #ifdef HAS_DLSS_MOTION
   // DLSS path: emit unjittered clip-space positions for fragment-side MV calc, then
@@ -719,7 +739,7 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
                                          pushConst.prevRenderNodeObjectToWorld[pushConst.renderNodeID] :
                                          renderNode.objectToWorld;
   // (a strand was as wide a frame ago)
-  const float3 prevPos = mul(float4(prevObjPos, 1.0), prevObjectToWorld).xyz + hair.shift;
+  const float3 prevPos = mul(float4(prevObjPos + follower, 1.0), prevObjectToWorld).xyz + hair.shift;
   output.prevClipUnjit = mul(float4(prevPos, 1.0), pushConst.frameInfo.prevMVP);
 
   // Apply DLAA sub-pixel jitter as a post-projection clip-space shift. Equivalent to multiplying
@@ -743,8 +763,7 @@ VertexOutput vertexMain(VertexInput input, uint vertexID: SV_VertexID)
 // We pass UN-JITTERED clip-space positions before the perspective divide (interpolated across
 // the triangle by the rasterizer) so the projective interpolation is correct, then the helper
 // performs the /w per fragment. NGX's InMVScaleX/Y stays at 1.0, matching DLSS-RR.
-[shader("fragment")]
-PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BARYCENTRICS_INPUT)
+PixelOutput shadePixel(VertexOutput input, uint primitiveID, float3 bary, bool curve, float4 tint)
 {
   PixelOutput output;
   output.color.a  = 1.0;
@@ -755,7 +774,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   // Here, before any branch: it takes screen-space derivatives
   const float2 shadowSlope = shadowReceiverSlope(input.worldPos);
   // (the prepass has left these out of the depth that this is tested against)
-  if(pushConst.prepassDepth == 0 && hairLeftOut(input.hairOwn, input.position.xy, primitiveID))
+  if(!curve && pushConst.prepassDepth == 0 && hairLeftOut(input.hairOwn, input.position.xy, primitiveID))
     discard;
 
   // Setting up scene info
@@ -775,8 +794,15 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     worldRayDirection = normalize(input.worldPos - cameraPos);
   }
 
-  HitState hit = getHitState(renderPrimitive, BARYCENTRICS(), renderNode.worldToObject, renderNode.objectToWorld,
+  HitState hit = getHitState(renderPrimitive, bary, renderNode.worldToObject, renderNode.objectToWorld,
                              primitiveID, worldRayDirection);
+#if MAT_EXT_HAIR
+  // A follower shares its parent's attributes but receives light at its own position.
+  if(material.hairStrands > 0.0)
+    hit.pos = input.worldPos;
+#endif
+  if(curve)
+    hit.color = tint;
   const RasterEye eye = rasterEye(material, hit, -worldRayDirection);
 
   // Evaluate the material at the hit point
@@ -882,6 +908,22 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     hairOpen        = occ.layers[0].x;  // (only how deep in the others it is)
     if(isHair && material.hairStrands > 0.0)
     {
+      // Keep the cuticle direction consistent on both faces. Each follower
+      // has its own reflection, with less contrast when it is subpixel.
+      const float detail = smoothstep(0.01, 0.15, input.hairOwn);
+      const float variation = detail * input.fibreDetail.w;
+      hair.strand = normalize(hair.strand + input.fibreDetail.xyz * detail);
+      hair.phiZ = normalize(cross(hair.strand, hair.phiY));
+      hair.phiY = cross(hair.phiZ, hair.strand);
+      // For generated fibres the opaque ribbon's vertex alpha stores rest-pose
+      // exposure. Keep thin outer glints and soften reflections inside a lock.
+      if(input.fibreDetail.w != 0.0)
+      {
+        const float open = saturate(hit.color.a);
+        hairOpen *= lerp(0.65, 1.0, open);
+        hair.specular = saturate(hair.specular * lerp(0.42, 1.42, open) * (1.0 + 0.44 * variation));
+        hair.betaM = clamp(hair.betaM * lerp(1.04, 0.72, open) * (1.0 - 0.16 * variation), 0.08, 1.0);
+      }
       // A widened ribbon covers neighbouring fibres. Light passing through a dense lock
       // travels farther in dye than on an exposed fibre. Surface reflection stays neutral.
       scatter = hairScatter(pbrMat.baseColor, hairOpen, input.hairOwn, hair, clamp(dot(V, hair.strand), -1.0, 1.0));
@@ -1250,6 +1292,47 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
                          material.hairFactor > 0.0 ? 1.0 : 0.0);  // (whether it is hair: HairBlur's mask)
   return output;
 }
+
+[shader("fragment")]
+PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BARYCENTRICS_INPUT)
+{
+  return shadePixel(input, primitiveID, BARYCENTRICS(), false, float4(1));
+}
+
+#ifndef USE_SOFTWARE_VULKAN
+#include "curve_visibility.h.slang"
+#include "groom.h.slang"
+
+[shader("fragment")]
+PixelOutput fragmentCurveColor(float4 position: SV_Position, out float depth: SV_Depth)
+{
+  const CurvePixel hit = curvePixel(position, false);
+  depth = hit.depth;
+  PixelOutput color = shadePixel(hit.v, hit.triangle, hit.bary, true, hit.tint);
+  color.color.a = hit.coverage;
+  return color;
+}
+
+[shader("fragment")]
+PrepassOutput fragmentCurveDepth(float4 position: SV_Position, out float depth: SV_Depth)
+{
+  const CurvePixel hit = curvePixel(position, true);
+  depth = hit.depth;
+  const float3 eye = pushConst.frameInfo.viewInv[3].xyz;
+  PrepassOutput output;
+  output.surface = uint4(asuint(hit.v.worldPos), packOctNormal(normalize(eye - hit.v.worldPos))
+                         | RASTER_GBUFFER_THROUGH | RASTER_GBUFFER_STRAND);
+#ifdef HAS_DLSS_MOTION
+  const float4 now = hit.v.currClipUnjit;
+  const float4 was = hit.v.prevClipUnjit;
+#else
+  const float4 now = mul(float4(hit.v.worldPos, 1), pushConst.frameInfo.viewProjMatrix);
+  const float4 was = mul(float4(hit.v.worldPos, 1), pushConst.frameInfo.prevMVP);
+#endif
+  output.motion = float4((was.xy / was.w - now.xy / now.w) * 0.5 * pushConst.frameInfo.imageSize, was.w, 1);
+  return output;
+}
+#endif
 
 //------------------------------------------------------------------------------
 // Wireframe Shader

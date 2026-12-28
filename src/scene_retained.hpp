@@ -164,6 +164,8 @@ struct Submesh
   // same into one prim, and so one BLAS: strand hair's groups overlap through the whole lock, and a
   // ray in it descended each one's BLAS (one for the bob's four: -14% moving, -11% still).
   uint32_t                           mergedInto = kNotMerged;
+  // Additional camera-only ribbon instances. UV1 holds a stable seed for each strand.
+  uint32_t                           hairFollowers = 0;
   static constexpr uint32_t          kNotMerged = ~0u;
   bool                               operator==(const Submesh&) const = default;
 };

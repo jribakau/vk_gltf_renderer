@@ -76,6 +76,12 @@ public:
     int32_t      materialID   = -1;
     int32_t      renderPrimID = -1;
     bool         visible      = false;  // the camera sees it
+    uint32_t     hairFollowers = 0;
+    uint64_t     curvePoints = 0;
+    uint32_t     curvePointCount = 0;
+    VkBuffer     curveBuffer = VK_NULL_HANDLE;
+    const glm::mat4* curveWorld = nullptr;
+    glm::vec2    curveWidths{};
     bool         castsShadow  = false;  // the shadow map holds it (one off camera still casts)
   };
 

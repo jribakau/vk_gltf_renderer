@@ -22,7 +22,8 @@
 static constexpr const char* kMemoryCategory = "Light clusters";
 static constexpr uint32_t    kGroup          = 64;  // light_clusters.slang's workgroup, a thread a cluster
 
-static constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+static constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                                               | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
 
 static constexpr VkDeviceSize kTableBytes = VkDeviceSize(shaderio::LC_CLUSTERS) * shaderio::LC_STRIDE * sizeof(uint32_t);
 

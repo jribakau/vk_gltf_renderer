@@ -81,6 +81,49 @@ previous positions (at rest, its positions) and per instance slot its previous w
 motion tables); and the
 packed joint matrices, normal matrices and morph weights of every drawer.
 
+**Strand followers.** A camera-only ribbon submesh can request extra instances through
+`Submesh::hairFollowers`. The second UV set carries the parent strand ID and the rate of change of the
+strand parameter per centimetre. The vertex shader differentiates the offset along the
+strand so each follower shades along its own curve. The hardware rasterizer generates these strands in `gltf_raster.slang` for both
+depth and colour and applies the same local offset to the previous position for motion vectors.
+Followers keep the parent ribbon's dye. Vertex alpha on opaque follower ribbons stores
+rest-pose exposure and modulates the strength and width of their highlights. Only the stored mesh contributes geometry to ray
+queries, the shadow map and the path tracer.
+
+**Forward groom.** Hardware rasterization defaults to `--rasterGroom -1`. The projected height of
+a 25 cm head determines how many extra fibres to draw, from parents alone at 23% of the frame
+to the full count at 48%. Below 30% each span uses a single segment. Zero selects instanced ribbons.
+A positive `--rasterGroom` takes precedence over `--rasterStrands` for the
+first eligible follower draw. `Rasterizer::drawGroom` draws a triangle strip per fibre over the opaque
+scene. In this mode `curvePoints` is set and `curveSamples` is null. The two `curveExtent` fields hold
+the capped strand count and the number of subdivisions per span. `shaders/groom.h.slang` distributes
+a stable prefix across the parent curves, then adds deterministic followers. The vertex shader samples
+cubic curves, interpolates parent dye and transmission, reads clustered punctual lights and estimates motion.
+On follower grooms, the optional mask word encodes six five-bit transmissions in head space, ordered
++X, -X, +Y, -Y, +Z, -Z from the low bits. The vertex shader interpolates them by squared direction
+cosines for each lamp and the camera. With no mask, vertex alpha supplies scalar exposure.
+A head ellipsoid approximates light blocked by Raven's face. The broad upper sheen uses the scene lights.
+On the sides of the crown the shader blends the strand tangent toward the arc around the head
+and eases lamp visibility toward the curved surface response. This smooths highlights where
+locks overlap. It leaves the projected ribbon, camera transmission and solid depth test intact.
+The first draw sends only the selected parents. The solid pass writes colour, motion and depth
+inside dense locks, using projected coverage and transmission toward the eye. A stable offset per
+parent staggers the transition. The second draw blends all selected fibres in front of this depth
+with a strict less comparison. It draws the generated followers first, then the authored strands.
+Fine edges and tips remain translucent. This pass skips hair in the scene prepass, has no
+per-fibre shadow rays or emissive mesh lighting, and leaves the existing ray proxy in place.
+The strand limit applies to the camera view only.
+
+**Experimental curve visibility.** `--rasterStrands 1` routes the first eligible opaque double-sided
+follower draw through `Rasterizer::rasterCurves` and `shaders/curve_raster.slang`. The resolve lives in `shaders/curve_visibility.h.slang`. This assumes
+equal-length parent point arrays, one quad per adjacent pair in strand order and no subdivisions.
+The compute pass takes two storage descriptors for `HairGpu::out` and the sample buffer. It atomically selects a segment per 2x2 subpixel grid location.
+Keys pack depth relative to the first root into ten bits over one metre and a segment ID into 22 bits.
+The buffer costs 16 bytes per render pixel. Fully covered pixels enter the depth and motion prepass.
+The colour pass blends partial coverage over the opaque scene and averages dye and exposure across
+samples. Direction, depth and motion come from the closest sample. Shading still uses the parent
+mesh attributes and previous positions. Other draws and shadow views retain their regular geometry.
+
 **BLAS lifecycle.** A prim that no ray meets has none (`Residency::traced`: the strands of a hair that has a stand-in for
 rays, `SubmeshUse`). Any other's is built in the frame its prim is made, recorded into that
 frame's command buffer in batches whose scratch is bounded (`blasScratchBudgetMB`); refit when its

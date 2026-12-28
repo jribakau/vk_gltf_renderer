@@ -61,6 +61,7 @@
 
 // Pre-compiled shaders
 #include "_autogen/gltf_raster.slang.h"
+#include "_autogen/curve_raster.slang.h"
 #include <nvvk/compute_pipeline.hpp>
 
 #include "_autogen/sky_background.slang.h"
@@ -161,6 +162,15 @@ void Rasterizer::registerParameters(SettingsRegistry* settings)
                  .help = "Rasterizer: skin, eyes and hair [Plain:0, By what they are made of:1, With rays for the shadows on "
                          "them, and for the sun's near the eye:2]"},
                 &m_people, Persist::eNo, 0, 2);
+#ifndef USE_SOFTWARE_VULKAN
+  m_groomBudget = -1;  // Software Vulkan keeps the zero-initialized ribbon path.
+  settings->add({.name = "rasterGroom", .help = "Follower groom strands (-1 by projected size, 0 ribbons, positive fixed cap)"},
+                &m_groomBudget, Persist::eNo, -1, 1000000);
+  settings->add({.name = "rasterGroomSteps", .help = "Smooth groom segments per simulated segment"},
+                &m_groomSteps, Persist::eNo, 1, 4);
+  settings->add({.name = "rasterStrands", .help = "Rasterize a simulated follower groom as curves with four visibility samples"},
+                &m_rasterStrands, Persist::eNo);
+#endif
   settings->add({.name = "rasterHairWidth",
                  .help = "Rasterizer: the least width a strand of hair is drawn at with DLSS, in pixels: as thin as it is it "
                          "breaks up into dots (0 = as thin as it is)"},
@@ -295,6 +305,15 @@ void Rasterizer::onDetach(Resources& resources)
 #endif
   destroySheenLut(resources);
   destroyOpaqueColorImage(resources);
+  vkDestroyPipeline(m_device, m_curveRaster, nullptr);
+  vkDestroyPipelineLayout(m_device, m_curveLayout, nullptr);
+  vkDestroyDescriptorSetLayout(m_device, m_curveSet, nullptr);
+  m_curveBindings.clear();
+  if(m_curveSamples.buffer)
+  {
+    resources.appMemoryTracker.untrack("Hair visibility", m_curveSamples.allocation);
+    resources.allocator.destroyBuffer(m_curveSamples);
+  }
   vkDestroyPipelineLayout(m_device, m_graphicPipelineLayout, nullptr);
   vkDestroyShaderEXT(m_device, m_vertexShader, nullptr);
   vkDestroyShaderEXT(m_device, m_fragmentShader, nullptr);
@@ -308,6 +327,10 @@ void Rasterizer::onDetach(Resources& resources)
   vkDestroyShaderEXT(m_device, m_farFragmentShader, nullptr);
 #endif
   vkDestroyShaderEXT(m_device, m_prepassFragmentShader, nullptr);
+  vkDestroyShaderEXT(m_device, m_curveDepth, nullptr);
+  vkDestroyShaderEXT(m_device, m_curveColor, nullptr);
+  vkDestroyShaderEXT(m_device, m_groomVertex, nullptr);
+  vkDestroyShaderEXT(m_device, m_groomFragment, nullptr);
 
   m_giProbes.deinit(resources);
   m_lightClusters.deinit(resources);
@@ -825,6 +848,7 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
   m_pushConst.frameInfo  = (shaderio::SceneFrameInfo*)resources.bFrameInfo.address;
   m_pushConst.gltfScene  = (shaderio::GltfScene*)resources.gpuView().sceneDesc();
   m_pushConst.mouseCoord = nvapp::ElementDbgPrintf::getMouseCoord();  // Use for debugging: printf in shader
+  rasterCurves(cmd, resources, targets.extent);
   vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(shaderio::RasterPushConstant), &m_pushConst);
 
   if(prepass)
@@ -840,7 +864,7 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
   // the two-pass transmission flow because the recorded buffer cannot span the mip generation
   // step in between. The recorded path is still used for scenes without transmission.
   const bool twoPass           = m_sceneHasTransmission;
-  const bool recordedThisFrame = m_useRecordedCmd && !twoPass;
+  const bool recordedThisFrame = m_useRecordedCmd && !twoPass && !m_curvePush.curvePoints;
 
   VkRenderingInfo renderingInfo = DEFAULT_VkRenderingInfo;
   renderingInfo.flags           = recordedThisFrame ? VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT : 0;
@@ -965,6 +989,189 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
 // 1. Material and node-specific constant updates
 // 2. Vertex and index buffer binding
 // 3. Draw calls for each primitive
+// Shared with curve_raster.slang. No scene pointers in the compute pass.
+struct CurveProjection
+{
+  glm::mat4 clip;
+  glm::vec2 jitter, widths;
+  glm::uvec2 extent;
+  uint32_t segments, steps;
+};
+static_assert(sizeof(CurveProjection) == 96);
+
+// One uniform, un-subdivided follower groom. Other meshes
+// and all shadow views keep their ordinary draws.
+void Rasterizer::rasterCurves(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent)
+{
+  m_curvePush = {};
+  if((!m_rasterStrands && !m_groomBudget) || !extent.width || !extent.height)
+    return;
+
+  const SceneGpuView& view = resources.gpuView();
+  for(uint32_t node : view.drawList(SceneGpuView::DrawList::eSolidDoubleSided))
+  {
+    const auto draw = view.drawRecord(node);
+    if(!draw.visible || !draw.hairFollowers || !draw.curvePoints || !draw.curveBuffer || !draw.curveWorld || draw.indexCount % 6)
+      continue;
+    const uint32_t segments = draw.indexCount / 6;
+    if(!segments || segments >= draw.curvePointCount || uint64_t(segments) * (1 + draw.hairFollowers) > (1u << 22))
+      continue;
+    const uint32_t parents = draw.curvePointCount - segments;
+    if(segments % parents || parents > 65536)
+      continue;
+
+    auto& pc = m_curvePush;
+    pc = m_pushConst;
+    pc.materialID = draw.materialID;
+    pc.renderNodeID = int(node);
+    pc.renderPrimID = draw.renderPrimID;
+    pc.curvePoints = reinterpret_cast<glm::vec3*>(draw.curvePoints);
+    pc.curveSegments = segments;
+    pc.curveSteps = segments / parents;
+    if(m_groomBudget > 0 || !m_rasterStrands)
+    {
+      // A stable prefix keeps every parent in play. Add followers gradually
+      // as a head (roughly 25 cm in the groom's local space) fills the view.
+      const uint32_t available = parents * (1u + draw.hairFollowers);
+      uint32_t strands = available;
+      uint32_t steps = uint32_t(std::clamp(m_groomSteps, 1, 4));
+      if(m_groomBudget > 0)
+        strands = std::min(uint32_t(m_groomBudget), available);
+      else
+      {
+        const glm::mat4& world = *draw.curveWorld;
+        const glm::mat4& projection = resources.cameraManip->getPerspectiveMatrix();
+        const glm::vec4 centre = resources.cameraManip->getViewMatrix() * world[3];
+        const float height = 12.5F * glm::length(glm::vec3(world[1])) * glm::abs(projection[1][1])
+                             / std::max(0.01F, -centre.z);
+        const float detail = glm::smoothstep(0.23F, 0.48F, height);
+        strands = parents + uint32_t(float(available - parents) * detail);
+        if(height < 0.30F)
+          steps = 1;
+      }
+      pc.curveSamples = nullptr;
+      pc.curveExtent = {strands, steps};
+      return;
+    }
+
+    const VkDeviceSize bytes = VkDeviceSize(extent.width) * extent.height * 4 * sizeof(uint32_t);
+    if(m_curveSamples.buffer && m_curveSamples.bufferSize < bytes)
+    {
+      resources.appMemoryTracker.untrack("Hair visibility", m_curveSamples.allocation);
+      resources.app->submitResourceFree([allocator = &resources.allocator, old = m_curveSamples]() mutable {
+        allocator->destroyBuffer(old);
+      });
+      m_curveSamples = {};
+    }
+    if(!m_curveSamples.buffer)
+    {
+      NVVK_CHECK(resources.allocator.createBuffer(m_curveSamples, bytes, VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT
+        | VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT));
+      resources.appMemoryTracker.track("Hair visibility", m_curveSamples.allocation);
+      NVVK_DBG_NAME(m_curveSamples.buffer);
+    }
+    pc.curveSamples = reinterpret_cast<uint32_t*>(m_curveSamples.address);
+    pc.curveExtent = {extent.width, extent.height};
+
+    auto section = m_profiler->cmdFrameSection(cmd, "Hair visibility");
+    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+                           VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdFillBuffer(cmd, m_curveSamples.buffer, 0, bytes, ~0u);
+    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                           VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
+    const glm::mat4 vp = resources.cameraManip->getPerspectiveMatrix() * resources.cameraManip->getViewMatrix();
+    CurveProjection projection{vp * *draw.curveWorld, {}, draw.curveWidths, pc.curveExtent, segments, pc.curveSteps};
+#if defined(USE_DLSS)
+    if(m_dlss->isActive())
+      projection.jitter = m_frameJitter;
+#endif
+    const VkDescriptorBufferInfo points{draw.curveBuffer, 0, VkDeviceSize(draw.curvePointCount) * sizeof(glm::vec3)};
+    const VkDescriptorBufferInfo samples{m_curveSamples.buffer, 0, bytes};
+    nvvk::WriteSetContainer write;
+    write.append(m_curveBindings.getWriteSet(0), points);
+    write.append(m_curveBindings.getWriteSet(1), samples);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_curveRaster);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_curveLayout, 0, uint32_t(write.size()), write.data());
+    vkCmdPushConstants(cmd, m_curveLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(projection), &projection);
+    vkCmdDispatch(cmd, (segments + 63) / 64, draw.hairFollowers + 1, 1);
+    nvvk::cmdMemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
+                           VK_ACCESS_2_SHADER_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    return;
+  }
+}
+
+void Rasterizer::drawGroom(VkCommandBuffer cmd)
+{
+  const auto& pc = m_curvePush;
+  if(!pc.curvePoints || pc.curveSamples)
+    return;
+
+  m_dynamicPipeline.cmdBindShaders(cmd, {.vertex = m_groomVertex, .fragment = m_groomFragment});
+  vkCmdSetVertexInputEXT(cmd, 0, nullptr, 0, nullptr);
+  vkCmdSetPrimitiveTopology(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+  vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+  vkCmdSetDepthBias(cmd, 0, 0, 0);
+  // Only the authored fibres participate in the solid interior. The
+  // second draw adds the softer outer layers in front of this depth.
+  const uint32_t stations = 2 * (pc.curveSteps * pc.curveExtent.y + 1);
+  const uint32_t parents = std::min(pc.curveExtent.x, pc.curveSegments / pc.curveSteps);
+  auto pass = pc;
+  pass.blendPass = shaderio::eRasterBlendSolid;
+  vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_LESS_OR_EQUAL);
+  vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
+  vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(pass), &pass);
+  vkCmdDraw(cmd, stations, parents, 0, 0);
+
+  pass.blendPass = shaderio::eRasterBlendSheer;
+  vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_LESS);
+  vkCmdSetDepthWriteEnable(cmd, VK_FALSE);
+  auto blend = m_dynamicPipeline.colorBlendEquations[0];
+  blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  const VkBool32 on = VK_TRUE, off = VK_FALSE;
+  vkCmdSetColorBlendEquationEXT(cmd, 0, 1, &blend);
+  vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &on);
+#if defined(USE_DLSS)
+  vkCmdSetColorBlendEquationEXT(cmd, 2, 1, &blend);
+  vkCmdSetColorBlendEnableEXT(cmd, 2, 1, &on);
+#endif
+  vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(pass), &pass);
+  vkCmdDraw(cmd, stations, pc.curveExtent.x, 0, 0);
+  vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(m_pushConst), &m_pushConst);
+  vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &off);
+  vkCmdSetColorBlendEquationEXT(cmd, 0, 1, &m_dynamicPipeline.colorBlendEquations[0]);
+#if defined(USE_DLSS)
+  vkCmdSetColorBlendEnableEXT(cmd, 2, 1, &off);
+  vkCmdSetColorBlendEquationEXT(cmd, 2, 1, &m_dynamicPipeline.colorBlendEquations[2]);
+#endif
+  vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
+  vkCmdSetDepthCompareOp(cmd, m_dynamicPipeline.depthStencilState.depthCompareOp);
+  vkCmdSetPrimitiveTopology(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+}
+
+void Rasterizer::resolveCurves(VkCommandBuffer cmd, bool prepass)
+{
+  if(!m_curvePush.curveSamples)
+    return;
+  m_dynamicPipeline.cmdBindShaders(cmd, {.vertex = m_groundVertexShader, .fragment = prepass ? m_curveDepth : m_curveColor});
+  vkCmdSetVertexInputEXT(cmd, 0, nullptr, 0, nullptr);
+  vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+  vkCmdSetDepthBias(cmd, 0, 0, 0);
+  vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_LESS_OR_EQUAL);
+  vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
+  const VkBool32 on = VK_TRUE, off = VK_FALSE;
+  if(!prepass)
+    vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &on);
+  vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(m_curvePush), &m_curvePush);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdPushConstants(cmd, m_graphicPipelineLayout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(m_pushConst), &m_pushConst);
+  if(!prepass)
+    vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &off);
+  vkCmdSetDepthCompareOp(cmd, m_dynamicPipeline.depthStencilState.depthCompareOp);
+}
+
 void Rasterizer::renderNodes(VkCommandBuffer cmd, Resources& resources, const std::vector<uint32_t>& nodeIDs, NodeView nodeView)
 {
   NVVK_DBG_SCOPE(cmd);
@@ -989,6 +1196,9 @@ void Rasterizer::renderNodes(VkCommandBuffer cmd, Resources& resources, const st
     if(!(nodeView == NodeView::eShadow ? draw.castsShadow : draw.visible) || draw.vertexBuffer == VK_NULL_HANDLE)
       continue;
 
+    if(nodeView == NodeView::eCamera && m_curvePush.curvePoints && nodeID == uint32_t(m_curvePush.renderNodeID))
+      continue;
+
     // Update only the changing fields
     NodeSpecificConstants nodeConstants{.materialID   = draw.materialID,
                                         .renderNodeID = static_cast<int>(nodeID),
@@ -1000,7 +1210,14 @@ void Rasterizer::renderNodes(VkCommandBuffer cmd, Resources& resources, const st
     // Bind vertex and index buffers and draw the mesh
     vkCmdBindVertexBuffers(cmd, 0, 1, &draw.vertexBuffer, &draw.vertexOffset);
     vkCmdBindIndexBuffer(cmd, draw.indexBuffer, draw.indexOffset, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(cmd, draw.indexCount, 1, 0, 0, 0);
+    // The prepass and colour pass replay exactly the same followers. Ray and
+    // shadow passes keep using the separate, sparse shadow ribbons.
+    uint32_t copies = 1;
+#ifndef USE_SOFTWARE_VULKAN
+    if(nodeView != NodeView::eShadow)
+      copies += draw.hairFollowers;
+#endif
+    vkCmdDrawIndexed(cmd, draw.indexCount, copies, 0, 0, 0);
   }
 }
 
@@ -1033,7 +1250,6 @@ void Rasterizer::createPipeline(Resources& resources)
   };
   NVVK_CHECK(vkCreatePipelineLayout(m_device, &pipelineLayoutInfo, nullptr, &m_graphicPipelineLayout));
   NVVK_DBG_NAME(m_graphicPipelineLayout);
-
   // Override default
   //  m_dynamicPipeline.colorBlendEnables[0]                       = VK_TRUE;
   m_dynamicPipeline.colorBlendEquations[0].alphaBlendOp        = VK_BLEND_OP_ADD;
@@ -1135,6 +1351,10 @@ bool Rasterizer::compileShader(Resources& resources, bool fromFile)
   vkDestroyShaderEXT(device, m_farFragmentShader, nullptr);
 #endif
   vkDestroyShaderEXT(device, m_prepassFragmentShader, nullptr);
+  vkDestroyShaderEXT(device, m_curveDepth, nullptr);
+  vkDestroyShaderEXT(device, m_curveColor, nullptr);
+  vkDestroyShaderEXT(device, m_groomVertex, nullptr);
+  vkDestroyShaderEXT(device, m_groomFragment, nullptr);
 
   const auto create = [&](const char* entry, VkShaderStageFlagBits stage, VkShaderEXT* out) {
     shaderInfo.pName     = entry;
@@ -1164,6 +1384,33 @@ bool Rasterizer::compileShader(Resources& resources, bool fromFile)
 #endif
   create("fragmentPrepassMain", VK_SHADER_STAGE_FRAGMENT_BIT, &m_prepassFragmentShader);
   NVVK_DBG_NAME(m_prepassFragmentShader);
+#ifndef USE_SOFTWARE_VULKAN
+  create("fragmentCurveDepth", VK_SHADER_STAGE_FRAGMENT_BIT, &m_curveDepth);
+  create("vertexGroom", VK_SHADER_STAGE_VERTEX_BIT, &m_groomVertex);
+  create("fragmentGroom", VK_SHADER_STAGE_FRAGMENT_BIT, &m_groomFragment);
+  create("fragmentCurveColor", VK_SHADER_STAGE_FRAGMENT_BIT, &m_curveColor);
+  vkDestroyPipeline(device, m_curveRaster, nullptr);
+  if(!m_curveLayout)
+  {
+    m_curveBindings.addBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    m_curveBindings.addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    NVVK_CHECK(m_curveBindings.createDescriptorSetLayout(m_device, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, &m_curveSet));
+    const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CurveProjection)};
+    const VkPipelineLayoutCreateInfo info{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                           .setLayoutCount = 1, .pSetLayouts = &m_curveSet,
+                                           .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    NVVK_CHECK(vkCreatePipelineLayout(m_device, &info, nullptr, &m_curveLayout));
+  }
+  VkShaderModuleCreateInfo module{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                   .codeSize = curve_raster_slang_sizeInBytes, .pCode = curve_raster_slang};
+  VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  pipeline.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+  pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  pipeline.stage.pName = "main";
+  pipeline.stage.pNext = &module;
+  pipeline.layout = m_curveLayout;
+  NVVK_CHECK(vkCreateComputePipelines(device, nullptr, 1, &pipeline, nullptr, &m_curveRaster));
+#endif
 
   return !fromFile || compiledFromFile;
 }
@@ -1460,6 +1707,7 @@ void Rasterizer::renderPrepass(VkCommandBuffer cmd, Resources& resources, VkExte
   vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
   renderNodes(cmd, resources, resources.gpuView().drawList(SceneGpuView::DrawList::eSolidDoubleSided));
+  resolveCurves(cmd, true);
   vkCmdEndRendering(cmd);
 
   // the depth for the main pass's tests, the G-buffer for the occlusion pass
@@ -1577,6 +1825,8 @@ void Rasterizer::renderOpaqueOnly(VkCommandBuffer cmd, Resources& resources, VkE
 #if defined(USE_DLSS)
   renderFarMotion(cmd);
 #endif
+  resolveCurves(cmd, false);
+  drawGroom(cmd);
 }
 
 #if defined(USE_DLSS)

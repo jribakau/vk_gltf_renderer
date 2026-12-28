@@ -813,6 +813,11 @@ struct RasterPushConstant
   float4x4*       prevRenderNodeObjectToWorld;  // #DLSS instance motion: previous-frame objectToWorld per render node
   uint*           lightClusters;                // the lights that reach each cluster of the view (light_clusters.h.slang)
   uint*           giProbes;                     // the probes' bounced light (gi_probes.h.slang); null: none
+  float3*         curvePoints;                  // post-simulation centre lines in local space
+  uint*           curveSamples;                 // four nearest-fibre keys per pixel
+  uint            curveSegments = 0;            // segments per copy
+  uint            curveSteps = 0;               // segments per parent
+  uint2           curveExtent = {0, 0};
 };
 
 // The rasterizer's light lists (light_clusters.slang, LightClusters::cmdBuild)

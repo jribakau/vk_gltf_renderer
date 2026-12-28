@@ -1118,6 +1118,8 @@ uint32_t Residency::acquirePrim(const RetainedScene& scene, MeshId id, uint32_t 
   prim.drawer     = drawer;
   prim.submesh    = submesh;
   prim.use        = record.submeshes[submesh].use;
+  prim.hairFollowers = prim.use == SubmeshUse::eDrawn && record.uv1.size() == record.vertexCount() && record.uv0.size() == record.vertexCount()
+                           ? std::min(run.hairFollowers, 5u) : 0u;
   prim.indexCount = run.indexCount;
   prim.users      = 1;
   const std::span<const uint32_t> indices(record.indices.data() + run.firstIndex, run.indexCount);

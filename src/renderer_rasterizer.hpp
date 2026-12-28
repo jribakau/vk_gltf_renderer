@@ -127,6 +127,20 @@ private:
   shaderio::RasterPushConstant m_pushConst{};  // Reusing the same push constant structure for now
 
 
+  void rasterCurves(VkCommandBuffer cmd, Resources& resources, VkExtent2D extent);
+  void resolveCurves(VkCommandBuffer cmd, bool prepass);
+  void drawGroom(VkCommandBuffer cmd);
+  int m_groomBudget = 0;
+  int m_groomSteps = 2;
+  VkShaderEXT m_groomVertex{}, m_groomFragment{};
+  bool m_rasterStrands = false;
+  VkPipelineLayout m_curveLayout{};
+  nvvk::DescriptorBindings m_curveBindings;
+  VkDescriptorSetLayout m_curveSet{};
+  VkPipeline m_curveRaster{};
+  VkShaderEXT m_curveDepth{}, m_curveColor{};
+  nvvk::Buffer m_curveSamples{};
+  shaderio::RasterPushConstant m_curvePush{};
   VkShaderEXT m_vertexShader{};     // Vertex shader
   VkShaderEXT m_fragmentShader{};   // Fragment shader
   VkShaderEXT m_wireframeShader{};  // Wireframe shader
