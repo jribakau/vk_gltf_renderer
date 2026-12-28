@@ -401,7 +401,7 @@ struct DyedHair
   mat::Rgb color;
 };
 
-DyedHair dyeHair(double m, float b, const mat::Rgb& dye, const double sigmaMelanin[3], double weight)
+DyedHair dyeHair(double m, float b, const mat::Rgb& dye, const std::array<double, 3>& sigmaMelanin, double weight)
 {
   const bool undyed = dye[0] >= 1 && dye[1] >= 1 && dye[2] >= 1 && weight >= 1;
   DyedHair   out;
@@ -456,9 +456,7 @@ std::optional<OmniHairShade> omniHairShade(const Channels& ch)
   const double  preset   = num(find({"Melanin Presets"}), kPresets);
   const double  m        = preset >= 0 && preset < kPresets ? kMelaninPresets[int(preset)] : clamp01(num(melaninCh, 0.5));
   const double  red      = clamp01(num(find({"Melanin Redness"}), 0.5));
-  const double  melanin  = m * m * 2.4;
-  const double  eu = melanin * (1 - red), pheo = melanin * red;
-  const double  sigmaMelanin[3] = {eu * 0.506 + pheo * 0.343, eu * 0.841 + pheo * 0.733, eu * 1.653 + pheo * 1.924};
+  const auto    sigmaMelanin = mat::hairMelaninAbsorption(m, red);
   // the MDL's own pick: the azimuthal roughness when it is separate, else the longitudinal one
   const bool   anisotropic  = find({"Anisotropic Roughness"}) ? truthy(find({"Anisotropic Roughness"})) : true;
   const double rough        = clamp01(num(find({"Roughness"}), 0.2));

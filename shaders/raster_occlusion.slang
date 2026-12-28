@@ -92,6 +92,7 @@ struct TexelSurface
   float3 N;
   bool   floor_;   // the infinite plane, which the prepass does not draw
   bool   through;  // it may be lit from behind
+  bool   skin;
 };
 
 // False where the texel has none
@@ -103,6 +104,7 @@ bool texelSurface(int2 texel, out TexelSurface s)
   s.P               = asfloat(g.xyz);
   s.N               = float3(0.0, 1.0, 0.0);
   s.floor_          = g.w == RASTER_GBUFFER_EMPTY;
+  s.skin            = !s.floor_ && (g.w & RASTER_GBUFFER_SKIN) != 0;
   s.through         = !s.floor_ && (g.w & RASTER_GBUFFER_THROUGH) != 0;
   if(s.floor_)
     return pushConst.groundOn != 0 && groundPoint(s.pixel, s.P);
@@ -179,6 +181,44 @@ bool probeLight(TexelSurface s, out RasterBounced b)
 // The most a ray brings back, against what the probes have there: a rare bright one would be a speck for
 // as long as the texel remembers it
 static const float GI_BRIGHTEST = 64.0;
+
+// The shadow rays see only the sparse proxy ribbons. Follow the lamp direction
+// across the visible strands as well for soft contact with the skin. Test each
+// sample in metres so hair far in front of the receiver cannot shadow it.
+float strandContact(TexelSurface s, float3 L, float distanceToLight)
+{
+  SceneFrameInfo* fi = pushConst.frameInfo;
+  if(!s.skin || dot(s.N, L) <= 0.0)
+    return 1.0;
+  const float4 start = mul(float4(s.P, 1.0), fi.viewProjMatrix);
+  const float near = 1.0 - smoothstep(1.8, 3.2, start.w);
+  if(near <= 0.0)
+    return 1.0;
+  const float4 step = mul(float4(L, 0.0), fi.viewProjMatrix);
+  const float offset = rasterNoise(s.pixel, 19).x;
+  float cover = 0.0;
+  for(int j = 0; j < 7; ++j)
+  {
+    const float t = (float(j) + offset) * 0.018;
+    const float4 p = start + step * t;
+    if(p.w <= 0.0 || t >= distanceToLight)
+      break;
+    const float2 at = (p.xy / p.w * 0.5 + 0.5) * fi.imageSize - fi.jitter;
+    if(any(at < 0.0) || any(at >= fi.imageSize))
+      break;
+    const uint4 sample = g_gbuffer[uint2(at)];
+    if(sample.w == RASTER_GBUFFER_EMPTY || (sample.w & RASTER_GBUFFER_STRAND) == 0)
+      continue;
+    const float3 delta = asfloat(sample.xyz) - s.P;
+    const float along = dot(delta, L);
+    if(along <= 0.0 || along >= distanceToLight)
+      continue;
+    const float gap = length(delta - L * along);
+    const float width = 0.022 + 0.32 * t;
+    cover = max(cover, (1.0 - smoothstep(0.005, width, gap)) * (1.0 - smoothstep(0.065, 0.135, along)));
+  }
+  return 1.0 - 0.88 * near * cover;
+}
 
 [shader("compute")]
 [numthreads(WORKGROUP_SIZE, WORKGROUP_SIZE, 1)]
@@ -304,7 +344,10 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
         intensity = glow.radiance * (share * seen.light);
         if(k < LC_SHADOW_SLOTS)
         {
-          setRasterOcclusionShadow(o, k, rayTracedGlowShadow(i & 255, glow, hit, N, fp, pushConst.shadowRays));
+          float lit = rayTracedGlowShadow(i & 255, glow, hit, N, fp, pushConst.shadowRays);
+          if(s.skin && lit > 0.0)
+            lit *= strandContact(s, toLight, length(glow.center - P));
+          setRasterOcclusionShadow(o, k, lit);
           continue;
         }
       }
@@ -331,7 +374,10 @@ void traceMain(uint3 tid: SV_DispatchThreadID)
         }
         if(k < LC_SHADOW_SLOTS)
         {
-          setRasterOcclusionShadow(o, k, rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays));
+          float lit = rayTracedShadow(i, light, hit, N, fp, pushConst.shadowRays);
+          if(s.skin && lit > 0.0)
+            lit *= strandContact(s, toLight, light.type == LightType::eLightTypeDirectional ? 1e30 : length(light.position - P));
+          setRasterOcclusionShadow(o, k, lit);
           continue;
         }
         intensity *= evalIesFactor(pushConst.gltfScene, light, P);

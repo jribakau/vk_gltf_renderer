@@ -245,7 +245,8 @@ inline float hairGap(float offset, float lift, float along)
 
 // DistanceField::sample over the grid `d`: the distance at `p` and the way out there (unit, the mesh's
 // space); false outside the grid, too far to say, too deep or where the way can't be told
-inline bool hairFieldSample(float* d, HairFrame f, float3 p, NVSHADERS_INOUT_TYPE(float) dist, NVSHADERS_INOUT_TYPE(float3) normal)
+inline bool hairFieldSample(float* d, HairFrame f, float3 p, NVSHADERS_INOUT_TYPE(float) dist, NVSHADERS_INOUT_TYPE(float3) normal,
+                            NVSHADERS_INOUT_TYPE(float) scale)
 {
   if(f.fieldSize.w == 0u)
     return false;
@@ -271,12 +272,22 @@ inline bool hairFieldSample(float* d, HairFrame f, float3 p, NVSHADERS_INOUT_TYP
   if(dist <= -kHairDeepest)
     return false;
   const float3 slope = float3(lerp(lerp(c100 - c000, c110 - c010, ty), lerp(c101 - c001, c111 - c011, ty), tz), lerp(x10 - x00, x11 - x01, tz), y1 - y0);
-  if(length(slope) < 1e-5f)
+  const float steep = length(slope);
+  if(steep < 1e-5f)
     return false;
   // the grid's way out turned back into the mesh's space (the transpose of the move's rotation)
-  const float3 away = normalize(slope);
+  const float3 away = slope / steep;
+  // Where body parts meet, the field can change by several cm per cm of travel.
+  // Limit the correction to the local distance to contact so it cannot kick a resting strand back out.
+  scale = min(1.0f, cell / steep);
   normal = hairUnit(hairXyz(f.fieldFrom0) * away.x + hairXyz(f.fieldFrom1) * away.y + hairXyz(f.fieldFrom2) * away.z, away);
   return true;
+}
+
+inline bool hairFieldSample(float* d, HairFrame f, float3 p, NVSHADERS_INOUT_TYPE(float) dist, NVSHADERS_INOUT_TYPE(float3) normal)
+{
+  float scale = 1.0f;
+  return hairFieldSample(d, f, p, dist, normal, scale);
 }
 
 // DistanceField::pushOut over the grid `d`: keeps `p` `gap` off the surfaces; true on a contact, with
@@ -285,10 +296,11 @@ inline bool hairPushOut(float* d, HairFrame f, NVSHADERS_INOUT_TYPE(float3) p, f
 {
   float  dist = 0.0f;
   float3 away = float3(0.0f, 1.0f, 0.0f);
-  if(!hairFieldSample(d, f, p, dist, away) || dist >= gap)
+  float  scale = 1.0f;
+  if(!hairFieldSample(d, f, p, dist, away, scale) || dist >= gap)
     return false;
   normal = away;
-  p      = p + normal * (gap - dist);
+  p      = p + normal * ((gap - dist) * scale);
   return true;
 }
 

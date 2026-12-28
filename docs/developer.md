@@ -1063,6 +1063,11 @@ carries what is lowered; `src/lib/native/quality.ts` joins it with the wardrobe'
 
 ### `FV_materials_hair`: a fibre on a ribbon
 
+The game wardrobe and OmniHair importer share `hairMelaninAbsorption` in
+[`figure/materials/hair_color.hpp`](../figure/materials/hair_color.hpp). It splits the pigment amount
+into eumelanin and pheomelanin using the redness value. The wardrobe mixes that absorption with
+the shade's dye on the CPU, then computes the lock colour for its vertex-coloured strands.
+
 OmniHair strand hair is drawn as flat ribbons, straight from point to point, or on a curve through a strand's points
 where its maker asks for it (`mesh::Lines::curved`). The path tracer shades those with a fibre BSDF
 (Chiang's R, TT and TRT lobes, plus the remaining orders, averaged across the fibre) instead of a
@@ -1080,6 +1085,7 @@ measured anisotropy rotation; a card's root is not known, so its strands keep th
 which may tilt its highlights the wrong way along the strand, but one way on both faces. A card's colour counts as no
 darker than 0.02, since shadows are painted at its roots, and that would let no light through. Strands that take theirs from their
 colour as well, so that they can differ, say that they are strands (`Hair::strands`, `hairStrands`) and are as black as it is.
+They follow the same root convention as dyed ribbons. Only cards use the shading normal to tilt the strand direction.
 A glTF written for other tools keeps the old diffuse-transmission
 sheet, because they have no fibre BSDF. Gated like the detail layer (`MAT_EXT_HAIR`, `GLTF_USE_HAIR` from `SceneFeatureSet::eHair`).
 
@@ -1365,10 +1371,49 @@ is opaque, says how rough it is there. The path tracer has neither.
 - **A strand drawn wider than it is gets half of a lamp's light** (`hairDepthLit`, `shaders/hair_shade.h.slang`): it stands for the
   strands that are seen between and behind the topmost ones, and those have others over them. The shadow rays don't know, as
   they set out from the strand that is drawn. Without it black hair by a lamp was twice as bright as the path tracer's.
+  For vertex-coloured strands the rasterizer also estimates the extra distance light travels through dye in a lock.
+  The estimate increases with ribbon widening and occlusion, leaving the surface reflection untinted.
+- **Colour in shadow.** In the rasterizer, `characterFill` softens saturated diffuse light from probes
+  and the per-pixel gather on skin, preserving luminance after tinting by each lobe. Eyes use the same
+  saturation limit on the combined indirect contribution. Direct lamps and glossy skin reflections retain
+  their colours.
+- **Coloured lighting on hair.** `hairFill` attenuates strongly coloured probe light equally across RGB
+  so it keeps its hue. With pale fibres, `hairLit` also favours exposed strands under each saturated
+  lamp and reduces spill through partially occluded locks. This artistic adjustment uses the existing
+  per-light visibility. It fades out for neutral lights and leaves direct backlighting to the transmission
+  response below.
+- **Secondary highlights on pale strands.** In `hairAcross`, the rasterizer shifts the internal reflection
+  (TRT) up to eight degrees farther from the surface reflection and narrows its longitudinal spread.
+  The local dye strengthens its tint with a luminance correction before applying the lamp colour.
+  This adjustment follows the scattered share, which falls away on dark hair and in direct backlight.
+- **Dual scattering on pale strands.** The rasterizer uses a real-time variant of
+  [Zinke et al. (2008)](https://www.cemyuksel.com/research/dualscattering/dualscattering.pdf).
+  In `hair_shade.h.slang`, `hairScatter` computes the forward and backward shares of the local dye
+  at two offsets across the fibre. Reuse those shares at the view inclination for all lamps.
+  Paths that reverse once or three times contribute to the local return (eqs. 11-14). Their
+  mean path lengths set the shift and variance. `hairDual` estimates layer count from each lamp's
+  filtered shadow and the local layer opacity. As that count rises, transmitted light loses colour
+  channels to absorption and spreads along the strand (eqs. 23-25). Smooth hemisphere weights
+  approximate the azimuthal integral. There is no separate map of intersections. The shadow
+  also includes opaque blockers, so the scattered term fades near zero visibility.
+  `hairAbout` uses the same shares for its two environment samples. Dark strands and cards keep
+  single scattering. The path tracer already follows successive fibre hits.
 - **Near the eye the sun's shadow has a ray besides the map**, which is too coarse for a nose or a lock of hair.
+- **Hair contact on skin.** For nearby skin, `strandContact` in `raster_occlusion.slang` supplements
+  local lamp shadows with seven samples along the direction to the lamp. The prepass packs the normal
+  in 15 and 14 bits with flags for skin, strands and transmission. Only visible hair close to that
+  light path in world space contributes. The existing shadow filter integrates the samples. This
+  fades out by 3.2 m and leaves hidden strands to the shadow rays. With `rasterStandIns` off those
+  rays meet the full strand mesh. The contact term applies to individually shadowed local lights.
 - **Hair shades itself layer by layer.** A shadow or occlusion ray through hair loses a part of its light at each strand it
   meets (`hairLayer`, [`shaders/scene_rays.h.slang`](../shaders/scene_rays.h.slang)) and doesn't end at the first, so light
-  fades into the hair. A strand near the eye gets the sun by such a ray, and by the map only what is further off
+  fades into the hair. Overlapping ribbons account for density. On strands, the hit's first UV set locates
+  it along the fibre, where a smooth blend of root and tip absorption sets the opacity of that layer.
+  Without UVs the estimate uses tip absorption. Card opacity and the ray's eight-candidate limit are unchanged.
+  The rasterizer uses the same fraction in `giMeet` ([`gi_rays.h.slang`](../shaders/gi_rays.h.slang)).
+  Only the light intercepted by that layer contributes to its diffuse bounce, tinted by the local strand colour.
+  Including the ribbon's gloss in that bounce made the temples glow beneath backlit hair.
+  A strand near the eye gets the sun by such a ray, and by the map only what is further off
   (`hairShadow`, `shaders/gltf_raster.slang`); beyond that it goes by the map alone.
 - **A highlight is widened by how much the normal turns within a pixel** (`steadyRoughness`), on every surface.
 

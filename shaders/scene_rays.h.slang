@@ -13,29 +13,40 @@
 // has got through so far), so a hair's fragments cost a bounded number of fetches per ray.
 static const int RAY_VISIBILITY_MAX_CANDIDATES = 8;
 
-// How much of the light a hit stops: the path tracer's opacity, less what a transmitting surface
-// (KHR_materials_transmission: a cornea, the eye's moisture) lets through, as the sun's shadow map
-// takes it (fragmentShadowMain). Without that, the eye inside its shell saw nothing but the shell
-// and went black.
-// `dir` is the ray's in the world: a woven cutout's opacity depends on it.
-float rayOpacity(uint instance, uint primitive, uint triangle, float2 b, float3 dir)
-{
-  const GltfRenderNode renderNode = pushConst.gltfScene->renderNodes[instance];
-  const float transmission = pushConst.gltfScene->materials[max(0, renderNode.materialID)].transmissionFactor;
-  return getOpacity(renderNode, pushConst.gltfScene->renderPrimitives[primitive], int(triangle), float3(1.0 - b.x - b.y, b.x, b.y),
-                    mul(float4(dir, 0.0), renderNode.worldToObject).xyz)
-         * (1.0 - transmission);
-}
-
-// How much a strand of hair stops of the light that goes through it on its way to something. A ray meets the few wide
-// ones that stand in for all (rs::SubmeshUse), so each is a layer of the hair: light comes a few of them deep, less and
-// less of it, and doesn't end at the first.
+// Each intersection covers one layer. The taper and overlap of the actual
+// ribbons already account for density. Only absorption varies here.
 static const float HAIR_LAYER = 0.4;
 
-float hairLayer(uint instance)
+float hairLayer(GltfShadeMaterial mat, float along)
 {
-  const int m = max(0, pushConst.gltfScene->renderNodes[instance].materialID);
-  return pushConst.gltfScene->materials[m].hairFactor > 0.0 && pushConst.gltfScene->materials[m].hairRootWidth > 0.0 ? HAIR_LAYER : 1.0;
+  const float3 sigma = lerp(mat.hairRootSigma, mat.hairTipSigma, smoothstep(0.04, 1.0, along));
+  const float absorption = dot(sigma, float3(0.2126, 0.7152, 0.0722));
+  return HAIR_LAYER * lerp(0.50, 1.0, smoothstep(0.025, 0.42, absorption));
+}
+
+// GI surface selection uses the material opacity. Visibility rays also
+// accumulate the fraction intercepted by each hair layer they cross.
+float rayOpacity(uint instance, uint primitive, uint triangle, float2 b, float3 dir, bool visibility = false)
+{
+  const GltfRenderNode renderNode = pushConst.gltfScene->renderNodes[instance];
+  const GltfShadeMaterial mat = pushConst.gltfScene->materials[max(0, renderNode.materialID)];
+  const GltfRenderPrimitive prim = pushConst.gltfScene->renderPrimitives[primitive];
+  const float3 bary = float3(1.0 - b.x - b.y, b.x, b.y);
+  const float opacity = getOpacity(renderNode, prim, int(triangle), bary, mul(float4(dir, 0.0), renderNode.worldToObject).xyz)
+                        * (1.0 - mat.transmissionFactor);
+  if(!visibility || mat.hairFactor <= 0.0 || mat.hairRootWidth <= 0.0)
+    return opacity;
+  if(mat.hairStrands <= 0.0)
+    return opacity * HAIR_LAYER;
+
+  float along = 1.0;
+  if(hasVertexTexCoord(prim, 0))
+  {
+    const uint3 indices = getTriangleIndices(prim, int(triangle));
+    const float2 uv = getInterpolatedVertexTexCoord(prim, 0, indices, bary);
+    along = abs(uv.y - mat.hairRootV);
+  }
+  return opacity * hairLayer(mat, along);
 }
 
 // `mask`: the TLAS instances it can meet (shaderio.h INSTANCE_MASK_*)
@@ -57,7 +68,7 @@ float rayVisibility(float3 origin, float3 dir, float maxT, uint mask)
     if(q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
       continue;
     const float opacity = rayOpacity(q.CandidateInstanceIndex(), q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                     q.CandidateTriangleBarycentrics(), dir) * hairLayer(q.CandidateInstanceIndex());
+                                     q.CandidateTriangleBarycentrics(), dir, true);
     if(opacity >= 0.999)
     {
       q.CommitNonOpaqueTriangleHit();  // the search ends here (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)

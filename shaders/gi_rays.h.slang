@@ -405,12 +405,21 @@ GiHit giMeet(float3 origin, float3 dir, float maxT, uint mask, float spread, ino
   mesh.masks              = hit.masks;
   const PbrMaterial mat   = evaluateMaterial(material, mesh, allImages, allSamplers, pushConst.gltfScene->textureInfos);
   h.nrm                   = dot(hit.nrm, dir) > 0.0 ? hit.geonrm : hit.nrm;
+  h.emissive = mat.emissive;
+  if(material.hairFactor > 0.0 && material.hairStrands > 0.0 && material.hairRootWidth > 0.0)
+  {
+    // A wide ribbon stands for a porous layer. Only the light it intercepts can
+    // scatter back towards nearby skin. The local lock colour includes dye and
+    // root darkening. Keep the directional glint out of the diffuse bounce.
+    const float along = hasVertexTexCoord(primitive, 0) ? abs(hit.uv[0].y - material.hairRootV) : 1.0;
+    h.albedo = saturate(mat.baseColor) * hairLayer(material, along);
+    return h;
+  }
   // What it sends on of the light on it, as if all of it were matt: its colour, and what the gloss on it adds.
   // A metal's reflection is its colour's.
   const float  step       = (mat.ior2 - mat.ior1) / (mat.ior2 + mat.ior1);
   const float3 gloss      = EnvBRDFApprox2(min(step * step * mat.specularColor, float3(1.0)) * mat.specular, mat.roughness.x, dot(h.nrm, dir));
   h.albedo                = lerp(mat.baseColor * (1.0 - gloss) + gloss, mat.baseColor, mat.metallic);
-  h.emissive              = mat.emissive;
   return h;
 }
 
