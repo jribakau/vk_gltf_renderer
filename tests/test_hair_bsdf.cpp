@@ -123,6 +123,18 @@ TEST(HairBsdf, AStrandRunsTheSameWayOnBothFacesOfARibbon)
   ASSERT_TRUE(makeHairHit(strands, float2(0.5f), -B, -T, -1.0f, -N, float3(0.5f), back));
   EXPECT_TRUE(same(back.strand, B));
 
+  // Vertex colour sets absorption independently of which end of the ribbon is its root.
+  GltfShadeMaterial coloured = strands;
+  coloured.hairFromColor = coloured.hairStrands = 1.0f;
+  for(float root : {0.0f, 1.0f})
+  {
+    coloured.hairRootV = root;
+    ASSERT_TRUE(makeHairHit(coloured, float2(0.5f), B, T, 1.0f, N, float3(0.5f), front));
+    ASSERT_TRUE(makeHairHit(coloured, float2(0.5f), -B, -T, -1.0f, -N, float3(0.5f), back));
+    EXPECT_TRUE(same(front.strand, root == 0.0f ? -B : B));
+    EXPECT_TRUE(same(back.strand, front.strand));
+  }
+
   // a card: the bitangent's way on both faces
   GltfShadeMaterial card = strands;
   card.hairFromColor     = 1.0f;

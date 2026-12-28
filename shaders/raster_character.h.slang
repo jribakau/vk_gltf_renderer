@@ -13,6 +13,18 @@
 #include "hair_bsdf.h.slang"
 #include "hair_shade.h.slang"
 
+// Soften strong colour casts in diffuse fill. Match the luminance after the
+// skin colours the light, so peeling away red doesn't also darken a face.
+float3 characterFill(float3 light, float3 albedo)
+{
+  const float  peak   = max3(light);
+  const float  chroma = peak - min(light.r, min(light.g, light.b));
+  const float  fade   = smoothstep(0.58, 0.92, chroma / max(peak, 1e-6));
+  const float3 weight = albedo * float3(0.2126, 0.7152, 0.0722);
+  const float  y      = dot(light, weight) / max(weight.r + weight.g + weight.b, 1e-6);
+  return lerp(light, float3(y), 0.72 * fade);
+}
+
 // ---------- Skin ----------
 
 // How sharply a surface curves that is 1 in the red of its thickness map (tools/metahuman/skin-maps.mjs), one over metres
@@ -127,8 +139,8 @@ float3 skinAbout(PbrMaterial mat, RasterSkin skin, float3 V, RasterIbl ibl, floa
   PbrMaterial film = mat;
   film.baseColor   = float3(0.0);  // the film's reflection alone
   const float  F     = getIBLGGXFresnelMS(ibl.ggxLut, mat.N, V, sqrt(mat.roughness.y), float3(SKIN_F0), 1.0).x;
-  const float3 light = lerp(ibl.diffuse(mat.N), ibl.diffuse(mat.Ns), skin.soft);
-  const float3 back  = max3(skin.through) > 0.01 ? ibl.diffuse(-mat.Ns) * skin.through : float3(0.0);
+  const float3 light = characterFill(lerp(ibl.diffuse(mat.N), ibl.diffuse(mat.Ns), skin.soft), mat.baseColor);
+  const float3 back  = max3(skin.through) > 0.01 ? characterFill(ibl.diffuse(-mat.Ns), skin.through) * skin.through : float3(0.0);
   return evalRasterIBL(film, V, ibl, 0.0, float3(0.0), false, diffuseOcclusion, specularOcclusion)
          + (light * mat.baseColor + back) * diffuseOcclusion * (1.0 - F);
 }
@@ -248,24 +260,59 @@ float eyeOpen(HitState hit, float3 r)
 static const float HAIR_OPEN = 0.65;
 static const float HAIR_DEEP = 0.2;
 
+// Keep ordinary room lights and daylight on the calibrated neutral response.
+float hairChroma(float3 light)
+{
+  const float peak = max3(light);
+  const float chroma = peak - min(light.r, min(light.g, light.b));
+  return smoothstep(0.45, 0.94, chroma / max(peak, 1e-6));
+}
+
 // What a lamp of `lux` along `L` does to a strand drawn 1 / `own` times as wide as it is. (The fibre's terms have the
 // cosine in them.)
-float3 hairLit(HairHit hair, float3 V, float3 L, float3 lux, float own)
+float3 hairLit(HairHit hair, HairScatter scatter, float3 V, float3 L, float3 lux, float lit, float own)
 {
-  const float3 f = hairAcross(V, L, hair);
-  return any(isnan(f)) ? float3(0.0) : lux * f * hairDepthLit(own);
+  // Looking into a light, keep the narrow transmission peak on exposed fibres.
+  // Inside a pale lock the light crosses overlapping layers on both paths. Use
+  // the existing shadow for the second path as well, leaving a clear rim alone.
+  const float against = smoothstep(0.50, 0.92, -dot(V, L));
+  const float pale    = smoothstep(0.0, 0.32, scatter.share);
+  lit *= lerp(1.0, lit, against * pale);
+  scatter.share *= 1.0 - against;
+  // A broad scattering lobe can mix opposed lights across a lock. Keep the
+  // coloured light near the exposed fibres, using each lamp's own visibility.
+  const float local = hairChroma(lux) * pale * (1.0 - against);
+  lit *= lerp(1.0, lit, local);
+  const float3 f = hairAcross(V, L, hair, scatter, lit);
+  return any(isnan(f)) ? float3(0.0) : lux * f * (hairDepthLit(own) + 0.42 * local * lit);
+}
+
+// Probes average both sides of a lock. In a room lit by coloured lamps keep
+// their spectrum, but reduce that broad wash so the local highlights and
+// transmission can still describe which side the lamp is on.
+float3 hairFill(float3 light)
+{
+  return light * (1.0 - 0.78 * hairChroma(light));
 }
 
 // The light about it, `open` of it not kept off by the rest of her hair: what the strand throws back of the
 // light on the eye's side of it, and what comes through of that behind, which other strands are mostly before
-float3 hairAbout(HairHit hair, float3 V, RasterIbl ibl, float open)
+float3 hairAbout(HairHit hair, HairScatter scatter, float3 V, RasterIbl ibl, float open)
 {
   const float  along  = clamp(dot(V, hair.strand), -1.0, 1.0);
   const float3 facing = normalize(V - hair.strand * along + hair.phiZ * 1e-4);
   const float  seen   = lerp(HAIR_DEEP, HAIR_OPEN, open);
-  float3       back, through;
-  hairShares(along, hair, back, through);
-  return ibl.diffuse(facing) * back * seen + ibl.diffuse(-facing) * through * seen * seen;
+  float3       back = scatter.back, through = scatter.through;
+  if(scatter.density <= 0.0)
+    hairShares(along, hair, back, through);
+  // Share the same two environment samples between the sharp and scattered light.
+  const float3 front = hairFill(ibl.diffuse(facing));
+  const float3 rear  = hairFill(ibl.diffuse(-facing));
+  // Integrate the local return on the eye side. For the other hemisphere,
+  // use the ambient opening as the mean visibility to the next lock.
+  const float3 returned = scatter.density * scatter.returned;
+  const float3 forward = through * (seen + scatter.density * (1.0 - seen) * through);
+  return seen * (front * (back + returned) + rear * forward);
 }
 
 #endif

@@ -875,10 +875,19 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
   HairHit    hair     = hairHitZero();
   const bool isHair   = material.hairFactor > 0.0 && pushConst.frameInfo.rasterPeople > 0
                       && makeHairHit(material, hit.uv[0], hit.bitangent, hit.tangent, hit.frameSign, pbrMat.N, pbrMat.baseColor, hair);
-  float      hairOpen = 1.0;
+  HairScatter scatter = {};
+  float       hairOpen = 1.0;
   if(material.hairFactor > 0.0)
   {
     hairOpen        = occ.layers[0].x;  // (only how deep in the others it is)
+    if(isHair && material.hairStrands > 0.0)
+    {
+      // A widened ribbon covers neighbouring fibres. Light passing through a dense lock
+      // travels farther in dye than on an exposed fibre. Surface reflection stays neutral.
+      scatter = hairScatter(pbrMat.baseColor, hairOpen, input.hairOwn, hair, clamp(dot(V, hair.strand), -1.0, 1.0));
+      const float covered = 1.0 - saturate(input.hairOwn);
+      hair.sigma *= 1.0 + covered * lerp(1.0, 0.25, saturate(hairOpen));
+    }
     occ.layers[0].x = 1.0;
     bounced         = rasterBouncedNone();
   }
@@ -966,7 +975,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     const float  specAO    = specularOcclusion(saturate(dot(pbrMat.N, V)), ao, pbrMat.roughness.y) * (eye.on ? eyeOpen(hit, reflect(-V, eye.cornea)) : 1.0);
 
     if(isHair)
-      contribution += hairAbout(hair, V, ibl, hairOpen);
+      contribution += hairAbout(hair, scatter, V, ibl, hairOpen);
     else if(skin.on)
       contribution += skinAbout(pbrMat, skin, V, ibl, diffuseAO, specAO);
     else
@@ -979,6 +988,9 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
     contribution += evalRasterIBL(pbrMat, V, ibl, dttThickness, f_specular_transmission, haveTransmissionSample, diffuseAO, specAO);
 #endif
 
+    // Keep the eye in the same coloured fill as the skin around it.
+    if(eye.on)
+      contribution = characterFill(contribution, float3(1.0));
     if(pushConst.frameInfo.rasterPeople > 0 && max3(pbrMat.sheenColor) > 0.0)
       contribution += clothAbout(pbrMat, V, ibl, diffuseAO);
 
@@ -1036,7 +1048,7 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
       const float3 toGlow = seen.dir * max(distance(glow.center, hit.pos), 1e-3);
       if(isHair)
       {
-        contribution += hairLit(hair, V, seen.dir, lux, input.hairOwn);
+        contribution += hairLit(hair, scatter, V, seen.dir, glow.radiance * (share * seen.light), lit, input.hairOwn);
         continue;
       }
       if(skin.on)
@@ -1083,14 +1095,14 @@ PixelOutput fragmentMain(VertexOutput input, uint primitiveID: SV_PrimitiveID BA
                                light.type == LightType::eLightTypeDirectional ? sin(0.5 * light.angularSizeOrInvRange) :
                                                                                 min(light.radius / max(contrib.distance, 1e-6), 1.0))
                       * eyeGlintLit(eye, k, i, light, hit, input.position.xy, occ, lit);
-    contrib.intensity *= lit;
-    if(all(contrib.intensity == 0.0))
+    if(lit <= 0.0)
       continue;
     if(isHair)
     {
-      contribution += hairLit(hair, V, -contrib.incidentVector, contrib.intensity, input.hairOwn);
+      contribution += hairLit(hair, scatter, V, -contrib.incidentVector, contrib.intensity, lit, input.hairOwn);
       continue;
     }
+    contrib.intensity *= lit;
 
     // contrib.incidentVector points from the light toward the surface (= propagation direction).
     // The evaluator wants the unnormalized surface-to-light vector (length matters for the
@@ -1221,7 +1233,11 @@ PrepassOutput fragmentPrepassMain(VertexOutput input, uint primitiveID: SV_Primi
     n = -n;
   PrepassOutput output;
   const bool through = material.diffuseTransmissionFactor > 0.0 || (material.scatterStrengthFactor > 0.0 && !isRasterSkin(material)) || material.hairFactor > 0.0;
-  output.surface     = uint4(asuint(input.worldPos), packOctNormal(n) | (through ? RASTER_GBUFFER_THROUGH : 0u));
+  const bool skin    = pushConst.frameInfo.rasterPeople > 1 && isRasterSkin(material);
+  const bool strand  = material.hairFactor > 0.0 && material.hairStrands > 0.0;
+  const uint flags   = (through ? RASTER_GBUFFER_THROUGH : 0u) | (skin ? RASTER_GBUFFER_SKIN : 0u)
+                       | (strand ? RASTER_GBUFFER_STRAND : 0u);
+  output.surface     = uint4(asuint(input.worldPos), packOctNormal(n) | flags);
 #ifdef HAS_DLSS_MOTION
   const float4 is_ = input.currClipUnjit;
   const float4 was = input.prevClipUnjit;

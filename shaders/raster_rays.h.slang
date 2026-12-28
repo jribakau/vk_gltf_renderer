@@ -341,18 +341,18 @@ float samePlane(SeenPlane s, int2 texel, float depth)
   return d > 0.0 && depth > 0.0 ? saturate(1.0 - abs(depth - d) / (SAME_SURFACE * depth)) : 0.0;
 }
 
-// Octahedral normal encoding in 31 bits (16 and 15), for the prepass's G-buffer; the last bit is left 0
+// Octahedral normal encoding in 29 bits. The top three bits describe the surface in the prepass.
 uint packOctNormal(float3 n)
 {
   n /= abs(n.x) + abs(n.y) + abs(n.z);
   float2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-  const uint2 q = uint2(round(saturate(e * 0.5 + 0.5) * float2(65534.0, 32766.0)));  // (never all ones: that is "no surface")
-  return q.x | (q.y << 16);
+  const uint2 q = uint2(round(saturate(e * 0.5 + 0.5) * float2(32766.0, 16382.0)));  // (never all ones: that is "no surface")
+  return q.x | (q.y << 15);
 }
 
 float3 unpackOctNormal(uint p)
 {
-  const float2 e = float2(float(p & 0xFFFFu), float((p >> 16) & 0x7FFFu)) / float2(65534.0, 32766.0) * 2.0 - 1.0;
+  const float2 e = float2(float(p & 0x7FFFu), float((p >> 15) & 0x3FFFu)) / float2(32766.0, 16382.0) * 2.0 - 1.0;
   float3       n = float3(e, 1.0 - abs(e.x) - abs(e.y));
   if(n.z < 0.0)
     n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
@@ -360,6 +360,8 @@ float3 unpackOctNormal(uint p)
 }
 
 static const uint RASTER_GBUFFER_EMPTY = 0xFFFFFFFFu;
+static const uint RASTER_GBUFFER_STRAND = 0x20000000u;
+static const uint RASTER_GBUFFER_SKIN   = 0x40000000u;
 // The last bit of the G-buffer's normal: the surface may let light through, so that lights behind it count
 static const uint RASTER_GBUFFER_THROUGH = 0x80000000u;
 

@@ -378,7 +378,8 @@ bool makeHairHit(GltfShadeMaterial mat, float2 uv, float3 geoBitangent, float3 g
   // renderer's tangents: vertex_tangents.comp.slang, tinygltf::utils::computeTangents), and a strand
   // hair's root is at v = hairRootV, so root to tip is along it with the root at 1 and against it at
   // 0. A card's root is not known: its strands keep the bitangent's way, the same on both faces.
-  const float way = frameSign * ((mat.hairFromColor == 0.0F && mat.hairRootV < 0.5F) ? -1.0F : 1.0F);
+  const bool card = mat.hairFromColor > 0.0F && mat.hairStrands == 0.0F;
+  const float way = frameSign * (!card && mat.hairRootV < 0.5F ? -1.0F : 1.0F);
   geoBitangent *= way;
   geoTangent *= way;
   // A card's strand is across its measured anisotropy direction, which turns the UV tangent by
@@ -396,7 +397,7 @@ bool makeHairHit(GltfShadeMaterial mat, float2 uv, float3 geoBitangent, float3 g
   // A card's normal map tilts its strands: they lie in the plane of the shading normal, so a bump
   // along a strand moves its highlight along it and the band breaks up strand by strand. (Turning a
   // fibre about its own axis changes nothing; only the tilt along it shows.)
-  if(mat.hairFromColor > 0.0F)
+  if(card)
   {
     const float3 tilted = strand - normal * dot(strand, normal);
     if(dot(tilted, tilted) > 1e-8F)

@@ -12,9 +12,19 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fv::mat {
+
+// The same two pigment spectra for imported hair and game wardrobe shades.
+// Amount and the red pigment's share both run from zero to one.
+inline std::array<double, 3> hairMelaninAbsorption(double amount, double redness)
+{
+  const double melanin = amount * amount * 2.4;
+  const double eu = melanin * (1 - redness), pheo = melanin * redness;
+  return {eu * 0.506 + pheo * 0.343, eu * 0.841 + pheo * 0.733, eu * 1.653 + pheo * 1.924};
+}
 
 // Chiang et al.'s fit, by azimuthal roughness (clamped to 0..1, as the shader's)
 inline float hairColorFit(float azimuthal)
