@@ -594,7 +594,8 @@ EmissiveTable buildEmissiveTable(std::span<const Emitter> emitters, int maxCut)
                                    .right        = -1,
                                    .parent       = -1,
                                    .glow         = static_cast<int>(out.glows.size())};
-      const std::vector<shaderio::GlowLight> boxes = glowBoxes(*spans[g].emitter);
+      const Emitter&                         e     = *spans[g].emitter;
+      const std::vector<shaderio::GlowLight> boxes = e.boxes ? *e.boxes : glowBoxes(e);
       out.glows.insert(out.glows.end(), boxes.begin(), boxes.end());
       leaves.push_back({leaf, spans[g].lo, spans[g].hi});
     }

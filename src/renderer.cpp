@@ -144,6 +144,7 @@ void GltfRenderer::onAttach(nvapp::Application* app)
       .flags            = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
       .physicalDevice   = app->getPhysicalDevice(),
       .device           = app->getDevice(),
+      .preferredLargeHeapBlockSize = VkDeviceSize(64) << 20,  // not 256: a block goes back only once it is empty, and what comes and goes left 700 MB of holes
       .instance         = app->getInstance(),
       .vulkanApiVersion = VK_API_VERSION_1_4,
   });  // Allocator
@@ -1059,6 +1060,22 @@ void GltfRenderer::renderFrame(VkCommandBuffer cmd)
   NVVK_DBG_SCOPE(cmd);  // <-- Helps to debug in NSight
   m_profilerTimeline->frameAdvance();
   gpu_trail::frameStart(cmd, ++m_trailFrames);
+  // No sky while its images are away: the setting stays the user's, for all that is read and saved of it between frames
+  if(m_skyAway.step(cmd, m_resources, m_skyBruneton, m_skyClouds, m_skyWanted, m_skyBytes))
+  {
+    m_rasterizer.freeRecordCommandBuffer(m_resources);  // it has their descriptor set
+    m_skyBack = m_skyAway.here() && !m_skyHurries;
+    resetFrame(/*sceneChanged=*/false);  // drawn again even if nothing moves, and no sample of the one is mixed with the other's
+  }
+  m_resources.skyAway = !m_skyAway.here();
+  struct WithoutSky
+  {
+    shaderio::EnvSystem&      now;
+    const shaderio::EnvSystem was = now;
+    ~WithoutSky() { now = was; }
+  } withoutSky{m_resources.settings.envSystem};
+  if(m_resources.skyAway)
+    m_resources.settings.envSystem = shaderio::EnvSystem::eNone;
   // for refuseFrameSize on the stream's thread
   m_frameBytesPerPixel.store((m_resources.settings.renderSystem == RenderingMode::ePathtracer ?
                                   kPathTracerBytesPerPixel + (m_pathTracer.isDlssEnabled() ? kDlssBytesPerPixel : 0) :
@@ -2295,6 +2312,7 @@ void GltfRenderer::destroyResources()
   if(m_wipeFrame.image)
     m_resources.allocator.destroyImage(m_wipeFrame);
   m_wipeFrame = {};
+  m_skyAway.deinit(m_resources);
   m_skyBruneton.deinit(m_resources);
   m_envBaker.deinit(m_resources);
   m_skyClouds.deinit(m_resources);

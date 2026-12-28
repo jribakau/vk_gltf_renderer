@@ -1279,6 +1279,16 @@ Not there round a planet: the view image (the sky images draw the clouds at thei
 light shafts in the air (the march takes the land's mean share), and the lighting field's clouds
 anywhere but at the origin: the field is the origin's, turned to each place.
 
+### Off the card, and back
+
+A host whose camera is underground says so with `Renderer::setSkyWanted(false)`. `SkyAway` (`src/sky_away.*`) then copies the clouds'
+images and the air's finished tables to system memory, some of them each frame, and frees them; `true` makes them again and copies them
+back, so nothing is baked twice. Meanwhile their descriptor sets hold images of one texel, frames draw with no environment
+(`Resources::skyAway`; the user's setting itself isn't changed) and the sun's shadow map is one texel as well. A bake of the environment
+that falls due waits until they are back. The clouds then follow the camera in bands and not at once, though it has
+jumped as far as they can tell (`cloudFollowStep`'s `atOnce`): done whole that is some 45 ms in one frame.
+`Renderer::skyLeft` says whether they are still on the way.
+
 ### What it leaves out
 
 - Clouds that change as they drift: the wind carries the field whole (above), and no cloud builds

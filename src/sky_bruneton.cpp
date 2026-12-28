@@ -249,7 +249,7 @@ nvvk::Image createLut(Resources& res, VkExtent3D extent, const char* debugName)
   imageInfo.extent            = extent;
   imageInfo.format            = VK_FORMAT_R32G32B32A32_SFLOAT;
   imageInfo.mipLevels         = 1;
-  imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
   VkImageViewCreateInfo viewInfo = DEFAULT_VkImageViewCreateInfo;
   viewInfo.viewType              = is3D ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
@@ -310,7 +310,7 @@ void SkyBruneton::createPipelines(Resources& res, const Shaders& shaders)
     // The parameters travel with the LUTs: every evaluation function takes an `atmosphere`
     // argument, so a consumer that binds the textures without them cannot call anything.
     bindings.addBinding(4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL);
-    NVVK_CHECK(m_runtimePack.init(bindings, m_device, 1));
+    NVVK_CHECK(m_runtimePack.init(bindings, m_device, 2));  // (the second: setStandIns)
     NVVK_DBG_NAME(m_runtimePack.getLayout());
   }
 
@@ -444,8 +444,7 @@ void SkyBruneton::recordPrecompute(VkCommandBuffer cmd, Quality quality)
                          VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_UNIFORM_READ_BIT);
 
   // UNDEFINED is a legal discarding source and every precompute rewrites each LUT in full.
-  for(const nvvk::Image* image : {&m_transmittance, &m_irradiance, &m_scattering, &m_singleMie, &m_deltaIrradiance,
-                                  &m_deltaRayleigh, &m_deltaMie, &m_deltaScatteringDensity, &m_deltaMultiple})
+  for(const nvvk::Image* image : allImages())
   {
     nvvk::cmdImageMemoryBarrier(cmd, {image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL});
   }
@@ -617,10 +616,49 @@ void SkyBruneton::reportPassTimings(Resources& res) const
   LOGI("SkyBruneton::precompute GPU %.2f ms -- %s\n", total, line.c_str());
 }
 
+std::array<nvvk::Image*, 9> SkyBruneton::allImages()
+{
+  return {&m_transmittance, &m_irradiance, &m_scattering, &m_singleMie, &m_deltaIrradiance, &m_deltaRayleigh, &m_deltaMie, &m_deltaScatteringDensity, &m_deltaMultiple};
+}
+
+void SkyBruneton::letGo(Resources& res)
+{
+  for(nvvk::Image* image : allImages())
+  {
+    res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);
+    res.app->submitResourceFree([&res, old = *image]() mutable {
+      res.samplerPool.releaseSampler(old.descriptor.sampler);
+      res.allocator.destroyImage(old);
+    });
+    *image = {};
+  }
+}
+
+void SkyBruneton::makeAgain(VkCommandBuffer cmd, Resources& res)
+{
+  createLuts(res);
+  writeDescriptors();
+  for(const nvvk::Image* image : allImages())
+    nvvk::cmdImageMemoryBarrier(cmd, {image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL});
+}
+
+void SkyBruneton::setStandIns(const nvvk::Image& flat, const nvvk::Image& deep)
+{
+  nvvk::WriteSetContainer writes;
+  writes.append(m_runtimePack.makeWrite(0, 1), flat);
+  writes.append(m_runtimePack.makeWrite(1, 1), deep);
+  writes.append(m_runtimePack.makeWrite(2, 1), deep);
+  writes.append(m_runtimePack.makeWrite(3, 1), flat);
+  writes.append(m_runtimePack.makeWrite(4, 1), m_paramsBuffer);
+  vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
 void SkyBruneton::destroyScratch(Resources& res)
 {
   for(nvvk::Image* image : {&m_deltaIrradiance, &m_deltaRayleigh, &m_deltaMie, &m_deltaScatteringDensity, &m_deltaMultiple})
   {
+    if(image->image == VK_NULL_HANDLE)
+      continue;  // away
     if(image->descriptor.sampler != VK_NULL_HANDLE)
       res.samplerPool.releaseSampler(image->descriptor.sampler);
     res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);
@@ -634,6 +672,8 @@ void SkyBruneton::destroyResources(Resources& res)
   destroyScratch(res);
   for(nvvk::Image* image : {&m_transmittance, &m_irradiance, &m_scattering, &m_singleMie})
   {
+    if(image->image == VK_NULL_HANDLE)
+      continue;
     if(image->descriptor.sampler != VK_NULL_HANDLE)
       res.samplerPool.releaseSampler(image->descriptor.sampler);
     res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);

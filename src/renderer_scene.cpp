@@ -278,6 +278,19 @@ size_t GltfRenderer::texturesLeft() const
   return m_resources.retainedGpu ? m_resources.retainedGpu->residency().queuedDecodes() : 0;
 }
 
+bool GltfRenderer::meshesLeft() const
+{
+  return m_resources.retainedGpu && m_resources.retainedGpu->residency().arrivalsLeft();
+}
+
+void GltfRenderer::setArrivalPace(uint64_t triangles, uint64_t textureBytes, uint32_t entities)
+{
+  m_skyBytes   = textureBytes;
+  m_skyHurries = entities == UINT32_MAX;
+  if(m_resources.retainedGpu)
+    m_resources.retainedGpu->setPace({.triangles = triangles, .textureBytes = textureBytes, .entities = entities});
+}
+
 void GltfRenderer::setMaterialAnisotropy(float ratio)
 {
   if(!m_samplerAnisotropy || ratio == m_materialAnisotropy)

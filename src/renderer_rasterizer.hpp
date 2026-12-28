@@ -146,6 +146,7 @@ private:
   void                 deinitShadowResources(Resources& resources);
   // (Re)allocate the map at `size` texels, leaving it in SHADER_READ_ONLY. Records the transition into `cmd`.
   void createShadowMap(VkCommandBuffer cmd, Resources& resources, int size);
+  void resizeShadowMap(VkCommandBuffer cmd, Resources& resources, int size);  // while it is in use: waits for the frames in flight
   void renderShadowMap(VkCommandBuffer cmd, Resources& resources);
 
   // Ground: a fullscreen pass that intersects each pixel's ray with the plane, drawn after the opaque

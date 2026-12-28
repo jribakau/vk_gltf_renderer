@@ -268,12 +268,13 @@ struct SkyCloudFollowStep
 //    next bake starts when that is too far in its turn. A camera that stops meanwhile gets the image
 //    it was owed all the same: whether it is at rest is not asked, since a frame in which a flight's
 //    camera did not move looks the same as one at rest.
-//  - Past kCloudFollowJump from the front image's anchor the rest of the bake goes in this frame.
+//  - Past kCloudFollowJump from the front image's anchor the rest of the bake goes in this frame, but not where the camera
+//    can't see the sky yet (`atOnce` false): some 45 ms, for nothing.
 //
 // `among`: the camera is among the clouds, and the follow keeps the shorter distance and count
 // (kCloudFollowDistanceAmong, kCloudFollowFramesAmong). `world`: the anchors are points of space
 // round a planet, whose `altitude` is no height to keep above the ground.
-inline SkyCloudFollowStep cloudFollowStep(SkyCloudFollow& f, const SkyCloudAnchor& eye, uint32_t imageRows, uint32_t band, bool among = false, bool world = false)
+inline SkyCloudFollowStep cloudFollowStep(SkyCloudFollow& f, const SkyCloudAnchor& eye, uint32_t imageRows, uint32_t band, bool among = false, bool world = false, bool atOnce = true)
 {
   const float        distance = among ? kCloudFollowDistanceAmong : kCloudFollowDistance;
   const uint32_t     frames   = among ? kCloudFollowFramesAmong : kCloudFollowFrames;
@@ -286,9 +287,9 @@ inline SkyCloudFollowStep cloudFollowStep(SkyCloudFollow& f, const SkyCloudAncho
   const uint32_t each   = std::max((imageRows + frames - 1) / frames, 1U);
   const uint32_t rows   = std::min(((each + band - 1) / band) * band, imageRows);
   // where an image begun now is baked from (kCloudFollowPaceShare): it is whole in its last band's frame
-  const auto ahead = [&](const SkyCloudAnchor& from, bool atOnce) {
+  const auto ahead = [&](const SkyCloudAnchor& from, bool whole) {
     const float pace   = glm::length(f.pace);
-    const float flight = pace * (atOnce ? 0.0F : float((imageRows + rows - 1) / rows - 1));
+    const float flight = pace * (whole ? 0.0F : float((imageRows + rows - 1) / rows - 1));
     if(flight <= 0.0F)
       return from;
     const float past  = std::max(0.5F * flight, std::min(kCloudFollowPast * distance + 2.0F * pace, flight));
@@ -304,16 +305,17 @@ inline SkyCloudFollowStep cloudFollowStep(SkyCloudFollow& f, const SkyCloudAncho
     f.baking          = false;
     return step;
   }
-  const float gone = cloudAnchorDistance(f.anchor, eye);
+  const float gone   = cloudAnchorDistance(f.anchor, eye);
+  const bool  jumped = atOnce && gone > kCloudFollowJump;
   if(!f.baking)
   {
     if(gone <= distance)
       return step;
     f.baking     = true;
-    f.bakingFrom = ahead(eye, gone > kCloudFollowJump);
+    f.bakingFrom = ahead(eye, jumped);
     f.nextRow    = 0;
   }
-  else if(gone > kCloudFollowJump && cloudAnchorDistance(f.bakingFrom, eye) > distance)
+  else if(jumped && cloudAnchorDistance(f.bakingFrom, eye) > distance)
   {
     // put down elsewhere mid-bake: what was under way is of the wrong place
     f.bakingFrom = eye;
@@ -323,7 +325,7 @@ inline SkyCloudFollowStep cloudFollowStep(SkyCloudFollow& f, const SkyCloudAncho
   step.target         = f.front == 1 ? 2 : 1;
   step.from           = f.bakingFrom;
   step.firstRow       = f.nextRow;
-  step.rows           = gone > kCloudFollowJump ? imageRows - f.nextRow : std::min(rows, imageRows - f.nextRow);
+  step.rows           = jumped ? imageRows - f.nextRow : std::min(rows, imageRows - f.nextRow);
   f.nextRow += step.rows;
   if(f.nextRow >= imageRows)
   {

@@ -201,6 +201,8 @@ src/
 ├── sky_bruneton.cpp/hpp        # SkyBruneton: the physical sky's scattering LUTs and the passes that build them
 ├── sky_clouds.cpp/hpp          # SkyClouds: the physical sky's cloud layers -- their noise, the cloud images and
 │                               #   the pass that bakes it ahead of the environment bake (docs/sky.md)
+├── sky_away.cpp/hpp            # SkyAway: the physical sky's images off the card while nothing under the sky is near,
+│                               #   and back (docs/sky.md)
 ├── sky_cloud_view.hpp          # Where the clouds are seen from: the sky image that follows the camera
 │                               #   (cloudFollowStep) and the view image where it looks (unit-tested)
 ├── sky_visibility.hpp          # The air's visibility as a setting: the aerosol scaled to a distance one sees
@@ -1684,6 +1686,16 @@ the same bits.
 What is new comes a few at a time, since every BVH a sync asks for goes in the frame's one submission: a sync takes
 `ResidencyOptions::arrivalTriangles` of new meshes, and always one however large. The rest wait in `Residency::arriving()`, not drawn and not
 parked, and the next sync takes them with no change in the scene.
+
+A host can take a part of a scene off the card and bring it back (`RetainedScene::setAway`): an entity that is away keeps its data in
+the store and has no placement, so its instances go, and with the last of them the mesh's buffers, BLAS and images. Thousands of
+entities may come or go in one change, so they take turns (`Residency::takeTurns`): `ResidencyOptions::arrivalEntities` a sync begin or
+stop to be drawn, and the others wait in `m_waiting` and `m_leaving` without being looked at again each sync. What changes in this sync
+goes before those that wait. `Renderer::setArrivalPace` sets the triangles, the bytes of textures and the entities a frame, and
+`Renderer::meshesLeft` says whether any still wait.
+
+A material that glows but isn't meant to light anything, such as the glass of a flashlight that has a lamp of its own, says so
+(`MaterialRecord::lightsNothing`): it isn't in the emissive table, which would be built again in every frame such a thing moves.
 
 A sync begins decoding the images it needs on the worker pool (`GpuBackend::startDecode`), as many as
 `ResidencyOptions::decodeBatchBytes` stage, and a later sync makes those done into images (`takeDecodes`), a file

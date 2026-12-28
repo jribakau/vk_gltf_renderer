@@ -386,6 +386,15 @@ void Rasterizer::deinitShadowResources(Resources& resources)
   m_tlasBindings.clear();
 }
 
+void Rasterizer::resizeShadowMap(VkCommandBuffer cmd, Resources& resources, int size)
+{
+  m_shadowMapAsked = size;
+  // The descriptor set is rewritten, which a recording or an in-flight frame may hold.
+  NVVK_CHECK(vkQueueWaitIdle(resources.app->getQueue(0).queue));
+  freeRecordCommandBuffer(resources);
+  createShadowMap(cmd, resources, size);
+}
+
 void Rasterizer::createShadowMap(VkCommandBuffer cmd, Resources& resources, int size)
 {
   if(m_shadowMap.image != VK_NULL_HANDLE)
@@ -677,6 +686,8 @@ void Rasterizer::onRender(VkCommandBuffer cmd, Resources& resources)
 
   if(resources.shadowPassActive)
     renderShadowMap(cmd, resources);
+  else if(resources.skyAway && m_shadowMapSize > 1)
+    resizeShadowMap(cmd, resources, 1);  // the sun's shadows go with the sky
 
   // The ground pass is baked into the recorded scene, so its coming or going re-records.
   if(m_lastGroundOn != resources.settings.useInfinitePlane)
@@ -1620,14 +1631,9 @@ void Rasterizer::renderShadowMap(VkCommandBuffer cmd, Resources& resources)
 {
   if(!resources.gpuView().hasContent())
     return;
-  const int size = std::clamp(resources.settings.shadowMapSize, 1024, 8192);
-  if(size != m_shadowMapAsked)
+  if(const int size = std::clamp(resources.settings.shadowMapSize, 1024, 8192); size != m_shadowMapAsked)
   {
-    m_shadowMapAsked = size;
-    // The descriptor set is rewritten below, which a recording or an in-flight frame may hold.
-    NVVK_CHECK(vkQueueWaitIdle(resources.app->getQueue(0).queue));
-    freeRecordCommandBuffer(resources);
-    createShadowMap(cmd, resources, size);
+    resizeShadowMap(cmd, resources, size);
     // with less memory than that takes, what there was: the next frame's fit goes by it too
     m_shadowMapAsked = resources.settings.shadowMapSize = m_shadowMapSize;
   }

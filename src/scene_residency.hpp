@@ -76,6 +76,7 @@
 
 #include <cstdint>
 #include <array>
+#include <deque>
 #include <limits>
 #include <map>
 #include <optional>
@@ -118,11 +119,15 @@ struct ResidencyOptions
   // The triangles of what is new made resident in one sync; the first always comes, however large. Every BVH a sync
   // asks for is built in the frame's one submission, and a few large hairs at once come near what a driver allows one.
   uint64_t arrivalTriangles = 16'000'000;
+  // The entities that begin or stop to be drawn in one sync; the rest wait their turn, and aren't looked at meanwhile
+  uint32_t arrivalEntities = UINT32_MAX;
   // The bytes of textures decoding at once on the backend's workers, and made and staged in one sync; the first always
   // comes, however large, and the rest wait. Decoded texels wait in system memory to be made, and what a sync stages
   // stays there until the GPU has copied it: a scene's textures all at once (an environment's 267 at 8192, some 9 GB
   // of each) ran system memory out.
   uint64_t decodeBatchBytes = 512ull << 20;
+  // Of those, the bytes made into images in one sync (Residency::setPace)
+  uint64_t madeBytes = 512ull << 20;
   // A worn item's step down in detail isn't worth a new record for less than this: a tear, an eyelash
   uint64_t leastDetailStep = uint64_t(32) << 20;
   // blasRefitsBeforeRebuild: a BLAS refitted this many times since its build is built again in place
@@ -388,6 +393,19 @@ public:
   void clear();
   // textureGraceMB: a smaller budget trims the grace list now
   void setTextureGrace(uint64_t bytes);
+  // How much of what is new one sync takes, from the next on (ResidencyOptions::arrivalTriangles and so on): all there is while
+  // somebody waits for it, a little at a time for what comes back out of sight while somebody plays (RetainedScene::setAway)
+  struct Pace
+  {
+    uint64_t triangles = ResidencyOptions{}.arrivalTriangles, textureBytes = ResidencyOptions{}.madeBytes;
+    uint32_t entities  = ResidencyOptions{}.arrivalEntities;
+  };
+  void setPace(const Pace& pace)
+  {
+    m_options.arrivalTriangles = pace.triangles;
+    m_options.madeBytes        = pace.textureBytes;
+    m_options.arrivalEntities  = pace.entities;
+  }
   // ResidencyOptions::standIns, from the next sync on
   void setStandIns(bool on) { m_standInsAsked = on; }
   // blasRefitsBeforeRebuild (ResidencyOptions::refitsBeforeRebuild), from the next refit on
@@ -437,6 +455,8 @@ public:
   const std::set<MeshId>& parked() const { return m_parked; }
   // In the scene and not resident yet: their turn comes in a later sync (ResidencyOptions::arrivalTriangles)
   const std::set<MeshId>& arriving() const { return m_arriving; }
+  // Whether anything is still to come, a mesh or an entity (ResidencyOptions::arrivalEntities)
+  bool arrivalsLeft() const { return !m_arriving.empty() || !m_waiting.empty(); }
   // Everything parked comes back at the next sync, as far as it finds memory
   void                    retryParked();
   // The meshes parked for want of memory, not those only let go of while hidden
@@ -890,8 +910,10 @@ private:
   // a static mesh's previous positions, by the frame its last write was copied into them: let go of,
   // and its prims' motion rows pointed at nothing again, once it has been quiet a while (as a drawer's)
   std::map<MeshId, uint64_t> m_meshPrevSince;
-  // of the meshes `entities` draw (in document order) that are not resident yet, those past a sync's worth
-  void             holdBackArrivals(RetainedScene& scene, std::span<const EntityId> entities);
+  // What begins to be drawn or stops, past a sync's worth: `entities` (in document order) without those whose turn hasn't
+  // come and with those whose turn it is now; and of the meshes they draw that are not resident yet, those past it
+  void                  takeTurns(RetainedScene& scene, std::vector<EntityId>& entities);
+  std::deque<EntityId>  m_waiting, m_leaving;
   // setItemDetail's, what has been asked and not reached the host, and what those asked will free
   ItemDetail            m_detail;
   std::vector<uint64_t> m_detailAsks;
@@ -1100,6 +1122,19 @@ private:
   // an instance drawn with an emitting material made, let go of, given another material, shown or
   // hidden since the emissive table was last built: what other instances do leaves it as it is
   bool                                                 m_emittersChanged = false;
+  // The boxes of each emitter by its slot (nvvkgltf::glowBoxes), found again only where it is another one or has moved: most of what
+  // the table costs, for one lamp that moves among a level's
+  struct EmitterBoxes
+  {
+    MeshId                           mesh;
+    uint32_t                         submesh = 0;
+    glm::mat4                        world{1.f};
+    glm::vec3                        radiance{0.f};
+    bool                             doubleSided = false;
+    std::vector<float>               luminance;
+    std::vector<shaderio::GlowLight> boxes;
+  };
+  std::unordered_map<uint32_t, EmitterBoxes>           m_emitterBoxes;
   bool                                                 m_bitsChanged = false;  // a material's TLAS bits or raster lists
   bool                                                 m_tablesMoved = false;  // the material tables were made again
   std::vector<shaderio::GltfShadeMaterial>             m_shadeMaterials;       // the material table's rows

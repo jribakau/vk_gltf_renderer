@@ -602,7 +602,14 @@ bool RetainedScene::setParent(EntityId id, EntityId parent, int index, bool keep
   assertOwner();
   if(!m_entities.contains(id) || (!parent.isNone() && (!m_entities.contains(parent) || parent == id || isUnder(parent, id))))
     return false;
+  const auto under = [&](EntityId p) {
+    while(!p.isNone() && !m_entities[p].away)
+      p = m_entities[p].parent;
+    return !p.isNone();
+  };
   const glm::mat4 before = keepWorld ? world(id) : glm::mat4(1.f);
+  if(under(m_entities[id].parent) != under(parent))
+    markDrawsDirty(id);
   unlink(id);
   link(id, parent, index);
   if(keepWorld)
@@ -645,6 +652,33 @@ void RetainedScene::setVisible(EntityId id, bool visible)
     e->visible = visible;
     markVisibilityDirty(id);
     m_boundsRevision++;
+  }
+}
+
+void RetainedScene::setAway(EntityId id, bool away)
+{
+  assertOwner();
+  Entity* e = m_entities.get(id);
+  if(!e || e->away == away)
+    return;
+  e->away = away;
+  markVisibilityDirty(id);
+  markDrawsDirty(id);
+  m_changes.structure = true;
+  m_boundsRevision++;
+}
+
+// What each entity under it draws is another matter now: something, or nothing
+void RetainedScene::markDrawsDirty(EntityId id)
+{
+  std::vector<EntityId> stack{id};
+  while(!stack.empty())
+  {
+    const Entity& one = m_entities[stack.back()];
+    if(one.mesh)
+      m_changes.instances.insert(stack.back());
+    stack.pop_back();
+    stack.insert(stack.end(), one.children.begin(), one.children.end());
   }
 }
 
@@ -981,7 +1015,8 @@ void RetainedScene::updateWorld()
       const Derived* parent = e.parent.isNone() ? nullptr : &m_derived[e.parent.index];
       const LightLink parentLink = parent ? parent->link : m_defaultLink;
       d.world     = (parent ? parent->world : glm::mat4(1.f)) * e.local.local();
-      d.shown     = (!parent || parent->shown) && e.visible;
+      d.away      = (parent && parent->away) || e.away;
+      d.shown     = (!parent || parent->shown) && e.visible && !e.away;
       d.offCamera = (parent && parent->offCamera) || e.offCamera;
       d.link      = e.link.value_or(parentLink);
       // shadowless cascades as offCamera does, whatever link a child takes as its own
@@ -1003,6 +1038,12 @@ bool RetainedScene::shown(EntityId id)
 {
   updateWorld();
   return m_entities.contains(id) && m_derived[id.index].shown;
+}
+
+bool RetainedScene::away(EntityId id)
+{
+  updateWorld();
+  return m_entities.contains(id) && m_derived[id.index].away;
 }
 
 bool RetainedScene::offCamera(EntityId id)
@@ -1116,7 +1157,7 @@ std::optional<RetainedScene::Placement> RetainedScene::placementOf(EntityId id)
 {
   updateWorld();
   const Entity* e = m_entities.get(id);
-  if(!e || !e->mesh)
+  if(!e || !e->mesh || m_derived[id.index].away)
     return std::nullopt;
   const Derived& d = m_derived[id.index];
   Placement      at{.world = d.world, .shown = d.shown, .offCamera = d.offCamera, .link = d.link};

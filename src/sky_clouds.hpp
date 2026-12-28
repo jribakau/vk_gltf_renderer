@@ -166,8 +166,8 @@ public:
   // sky_cloud_view.hpp), which bakes a band of a follow image when the camera has gone too far from
   // where the image the readers take was baked. Into the caller's command buffer, behind recordWait
   // when followBakes says a band is due. True when the readers take another image from this frame
-  // on. Only once the full image holds clouds (viewable).
-  bool follow(VkCommandBuffer cmd, const SkyCloudAnchor& eye);
+  // on. Only once the full image holds clouds (viewable). `atOnce`: a camera put down elsewhere has it whole in this frame.
+  bool follow(VkCommandBuffer cmd, const SkyCloudAnchor& eye, bool atOnce = true);
   // Whether follow would bake in this frame for a camera at `eye`.
   bool followBakes(const SkyCloudAnchor& eye) const;
   // Which image the readers take, and where it was baked from.
@@ -213,8 +213,17 @@ public:
   VkDescriptorSetLayout getDescriptorSetLayout() const { return m_runtimePack.getLayout(); }
   VkDescriptorSet       getDescriptorSet() const { return m_runtimePack.getSet(0); }
 
+  // While they are away (sky_away.hpp): all the images, to be kept meanwhile; let go of, once no frame reads them; and made again as
+  // they were, their contents still to be copied back. Another set stands in for theirs, of an image of a texel
+  std::vector<nvvk::Image*> images();
+  void                      letGo(Resources& res);
+  void                      makeAgain(VkCommandBuffer cmd, Resources& res);
+  void                      setStandIn(const nvvk::Image& flat);
+  VkDescriptorSet           getStandInSet() const { return m_runtimePack.getSet(1); }
+
 private:
   void createImages(Resources& res);
+  void writeDescriptors();
   void recordShafts(VkCommandBuffer cmd);
   void recordAirShade(VkCommandBuffer cmd, uint32_t width, uint32_t height);
   void recordDepth(VkCommandBuffer cmd);

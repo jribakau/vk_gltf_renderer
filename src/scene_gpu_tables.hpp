@@ -57,6 +57,7 @@ struct Emitter
   std::span<const glm::vec3> positions;
   std::span<const uint32_t>  indices;
   std::span<const float>     triangleLuminance;
+  const std::vector<shaderio::GlowLight>* boxes = nullptr;  // its glowBoxes, where the caller has them from before
 };
 
 struct EmissiveTable

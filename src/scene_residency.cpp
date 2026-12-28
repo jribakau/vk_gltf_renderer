@@ -251,6 +251,8 @@ void Residency::clear()
   m_failedMeshes.clear();
   m_noticedParked.clear();
   m_arriving.clear();
+  m_waiting.clear();
+  m_leaving.clear();
   m_parkedChanged  = false;
   m_noticedLowered = m_noticedRefused = false;
   m_bringBack.clear();
@@ -333,6 +335,7 @@ void Residency::clear()
   m_emissiveTotalWeight = m_emissiveMeanLum = 0.f;
   m_emissiveStale                           = false;
   m_emittersChanged                         = false;
+  m_emitterBoxes.clear();
   m_shadeMaterials.clear();
   m_descDirty = false;
   m_meshes.clear();
@@ -2535,7 +2538,7 @@ Residency::DecodesLanded Residency::decodeQueued(const RetainedScene& scene, boo
   std::optional<fv::timing::Accum> timeMade;
   if(ready)
     timeMade.emplace("textures made from their decodes");
-  const std::vector<GpuBackend::MadeImage> made = m_gpu.takeDecodes(m_options.decodeBatchBytes);
+  const std::vector<GpuBackend::MadeImage> made = m_gpu.takeDecodes(std::min(m_options.madeBytes, m_options.decodeBatchBytes));
   for(const GpuBackend::MadeImage& m : made)
   {
     auto it = m_decoding.find(m.ticket);
@@ -2695,8 +2698,14 @@ void Residency::convertMaterial(const RetainedScene& scene, uint32_t s)
   state->bits                         = nvvkgltf::materialBits(state->payload);
   m_bitsChanged |= state->bits != before;
 
+  const auto convertOne = [&](const nvvkgltf::TextureSlotTable& with, uint32_t span) {
+    shaderio::GltfShadeMaterial made = nvvkgltf::MaterialCache::convertOne(state->payload, with, span, infos);
+    if(record && record->lightsNothing)
+      made.emissiveLightScale = 0.f;
+    return made;
+  };
   // converted where its span is; again only when it needs another number of texture infos, at its new span
-  shaderio::GltfShadeMaterial row = nvvkgltf::MaterialCache::convertOne(state->payload, table, state->span, infos);
+  shaderio::GltfShadeMaterial row = convertOne(table, state->span);
   const uint32_t              count = uint32_t(infos.size());
   state->texturesDropped            = false;
   if(count != state->spanCount)
@@ -2715,12 +2724,12 @@ void Residency::convertMaterial(const RetainedScene& scene, uint32_t s)
       nvvkgltf::TextureSlotTable dropped = table;
       dropped.gpuIndex.assign(std::max<size_t>(n, 1), -1);
       infos.clear();
-      m_shadeMaterials[s] = nvvkgltf::MaterialCache::convertOne(state->payload, dropped, 0, infos);
+      m_shadeMaterials[s] = convertOne(dropped, 0);
       return;
     }
     state->spanCount = count;
     infos.clear();
-    row = nvvkgltf::MaterialCache::convertOne(state->payload, table, state->span, infos);
+    row = convertOne(table, state->span);
   }
   m_shadeMaterials[s] = row;
   if(m_textureInfos.size() < size_t(state->span) + count)
@@ -3422,35 +3431,69 @@ const glm::mat4* Residency::prevWorld(uint32_t slot) const
   return slot < m_prevWorlds.size() && slot < m_instances.size() && m_instances[slot] ? &m_prevWorlds[slot] : nullptr;
 }
 
-void Residency::holdBackArrivals(RetainedScene& scene, std::span<const EntityId> entities)
+void Residency::takeTurns(RetainedScene& scene, std::vector<EntityId>& entities)
 {
+  const std::vector<EntityId> changed = std::exchange(entities, {});
+  std::set<EntityId>          taken;
+  std::set<MeshId>            coming;
+  uint64_t                    triangles = 0;
+  uint32_t                    turns     = 0;
+  bool                        full      = false;  // no mesh more in this sync
   m_arriving.clear();
-  std::set<MeshId> coming;
-  uint64_t         triangles = 0;
-  for(const EntityId id : entities)
-  {
+  const auto take = [&](EntityId id) {
     const Entity* e = scene.entity(id);
-    if(!e || !e->mesh)
-      continue;
+    if(!e || !taken.insert(id).second)
+      return;  // gone while it waited, or it changed as well
+    const EntityDraw* d     = drawOf(id);
+    const bool        drawn = d && !d->runs.empty(), away = scene.away(id);
+    if(drawn == away && e->mesh)
+    {
+      if(turns >= m_options.arrivalEntities)
+      {
+        (away ? m_leaving : m_waiting).push_back(id);
+        return;
+      }
+      turns++;
+    }
+    entities.push_back(id);
     // (one whose meshes are all resident or parked brings none: most of a sync's, as a planet's
     // plants given other copies of what they draw are)
-    if(std::all_of(e->mesh->parts.begin(), e->mesh->parts.end(), [&](const MeshPart& part) { return m_meshes.count(part.mesh) || m_parked.count(part.mesh); }))
-      continue;
+    if(!e->mesh || std::all_of(e->mesh->parts.begin(), e->mesh->parts.end(), [&](const MeshPart& part) { return m_meshes.count(part.mesh) || m_parked.count(part.mesh); }))
+      return;
+    bool held = false;
     for(const DrawItem& run : scene.drawsOf(id).runs)
     {
+      if(m_arriving.count(run.mesh))
+        held = true;
       if(m_parked.count(run.mesh) || m_meshes.count(run.mesh) || coming.count(run.mesh) || m_arriving.count(run.mesh))
         continue;
       const MeshRecord* record = scene.mesh(run.mesh);
       const uint64_t    more   = record ? record->indices.size() / 3 : 0;
       if(triangles > 0 && triangles + more > m_options.arrivalTriangles)
+      {
         m_arriving.insert(run.mesh);
+        held = full = true;
+      }
       else
       {
         coming.insert(run.mesh);
         triangles += more;
       }
     }
-  }
+    if(held)
+      m_waiting.push_back(id);
+  };
+  // What changed since the last sync goes before what waits, in case somebody is looking at it. Of those that wait only as many
+  // are looked at as have their turn: a part of a level is thousands
+  for(const EntityId id : changed)
+    take(id);
+  for(std::deque<EntityId>* line : {&m_waiting, &m_leaving})
+    for(size_t left = line->size(); left > 0 && turns < m_options.arrivalEntities && !(full && line == &m_waiting); left--)
+    {
+      const EntityId id = line->front();
+      line->pop_front();
+      take(id);
+    }
 }
 
 void Residency::setParked(MeshId mesh, bool parked)
@@ -3577,7 +3620,7 @@ SyncResult Residency::sync(RetainedScene& scene)
     return it == m_meshes.end() || !it->second.reshapedAt || m_gpu.frame() >= *it->second.reshapedAt + m_options.reshapeGapFrames;
   });
   if(!fresh && changes.empty() && !emissiveSettled && !retryHeld && !motionToSettle && !staticRested && !compacting && !imagesAsked && !parkedChanged && !settleBuild && !liveAsleep && !texelsAsked
-     && !standInsChanged && m_arriving.empty() && !reshapeDue)
+     && !standInsChanged && m_waiting.empty() && m_leaving.empty() && !reshapeDue)
     return result;
   // what follows overwrites rows, streams, BLASes and the TLAS the frames in flight may still read
   m_gpu.barrier(GpuBarrier::eFrameToWrite);
@@ -3634,18 +3677,17 @@ SyncResult Residency::sync(RetainedScene& scene)
       shows(id);
   }
   // The meshes whose own state, not an entity's, changed what is drawn since the instances were last
-  // brought to it: parked or not (come back from being let go of while hidden among them), brought
-  // back, or held back to arrive later. Only the entities that draw them are looked at again: a
+  // brought to it: parked or not (come back from being let go of while hidden among them) or brought
+  // back. Only the entities that draw them are looked at again, and those whose turn has come: a
   // planet's thousands of plants, re-placed copy by copy, were most of a sync while its quads arrived.
   std::set<MeshId> restated;
-  if(!fresh && (parkedChanged || cameBack || !m_arriving.empty() || !m_bringBack.empty()))
+  if(!fresh && (parkedChanged || cameBack || !m_bringBack.empty()))
   {
     std::set_symmetric_difference(m_parked.begin(), m_parked.end(), m_parkedDrawn.begin(), m_parkedDrawn.end(),
                                   std::inserter(restated, restated.end()));
-    restated.insert(m_arriving.begin(), m_arriving.end());
     restated.insert(m_bringBack.begin(), m_bringBack.end());
   }
-  if(fresh || !restated.empty() || !changes.instances.empty())
+  if(fresh || !restated.empty() || !changes.instances.empty() || !m_waiting.empty() || !m_leaving.empty())
   {
     std::vector<EntityId> entities, gone;
     for(const EntityId id : changes.instances)
@@ -3669,7 +3711,7 @@ SyncResult Residency::sync(RetainedScene& scene)
                 && std::any_of(e->mesh->parts.begin(), e->mesh->parts.end(), [&](const MeshPart& part) { return restated.count(part.mesh) > 0; }))
           entities.push_back(id);
     }
-    holdBackArrivals(scene, entities);
+    takeTurns(scene, entities);
     // what is brought back goes and comes in one sync: its old memory is still held when the new is asked for
     if(!m_bringBack.empty())
     {
@@ -3810,6 +3852,8 @@ SyncResult Residency::sync(RetainedScene& scene)
      || (emissiveSettled && !emitterWritten))
   {
     fv::timing::Accum time("emissive rebuild");
+    if(emitterWritten || emissiveSettled)
+      m_emitterBoxes.clear();  // their vertices are elsewhere
     m_work.emissiveBuilds++;
     syncEmissive(scene);
     m_emissiveStale = false;
@@ -5132,6 +5176,7 @@ void Residency::syncEmissive(const RetainedScene& scene)
   });
   sortUnique(emitting);
   lums.reserve(emitting.size());
+  std::unordered_map<uint32_t, EmitterBoxes> had = std::exchange(m_emitterBoxes, {});
   for(const uint32_t s : emitting)
   {
     const std::optional<Instance>& inst = m_instances[s];
@@ -5188,6 +5233,14 @@ void Residency::syncEmissive(const RetainedScene& scene)
                         .positions         = record->positions,
                         .indices           = indices,
                         .triangleLuminance = lums.back()});
+    nvvkgltf::Emitter& e = emitters.back();
+    auto               was = had.extract(s);
+    if(was.empty() || was.mapped().mesh != inst->mesh || was.mapped().submesh != inst->submesh || was.mapped().world != e.world || was.mapped().radiance != radiance
+       || was.mapped().doubleSided != e.doubleSided || was.mapped().luminance != lums.back())
+      m_emitterBoxes[s] = {inst->mesh, inst->submesh, e.world, radiance, e.doubleSided, lums.back(), nvvkgltf::glowBoxes(e)};
+    else
+      m_emitterBoxes.insert(std::move(was));
+    e.boxes = &m_emitterBoxes.at(s).boxes;
   }
   if(!ask.empty())
   {

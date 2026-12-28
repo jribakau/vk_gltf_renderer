@@ -69,6 +69,7 @@
 #include "hdr_output.hpp"
 #include "env_baker.hpp"
 #include "env_image_loader.hpp"
+#include "sky_away.hpp"
 #include "sky_bruneton.hpp"
 #include "sky_clouds.hpp"
 #include "sky_sun.hpp"
@@ -463,6 +464,14 @@ public:
   Puffs& puffs() { return m_puffs; }
   // How many of its textures are still being decoded; magenta stands in for each (0 before the first sync)
   size_t texturesLeft() const;
+  // ... and whether any of its meshes has yet to come (Residency::arrivalsLeft)
+  bool meshesLeft() const;
+  // How much of what is new comes in a frame (Residency::setPace)
+  void setArrivalPace(uint64_t triangles, uint64_t textureBytes, uint32_t entities);
+  // Whether anybody can see the sky. While nobody can, frames are drawn as without one, and its images leave the graphics card
+  // (sky_away.hpp); they come back at the arrivals' pace. A sky changed meanwhile is baked once it is back
+  void setSkyWanted(bool wanted) { m_skyWanted = wanted; }
+  bool skyLeft() const { return m_skyWanted && !m_skyAway.here(); }
   bool               feedsHostScene() const override { return m_resources.hostFed; }
   // A scene replace of what the host fed (a composition): waits for the device, drops the pending
   // picks, and makes the store resident whole. The selection stays where its entity still is.
@@ -807,6 +816,11 @@ private:
   // recalibrated when the environment changes *kind* and not on every re-bake.
   int  m_fireflyClampCalibratedFor{-1};
   bool m_envBakeDirty{true};  // Baked environment needs rebuilding before the next frame
+  SkyAway  m_skyAway;
+  bool     m_skyWanted{true};
+  bool     m_skyBack{false};  // it is there again, not in sight yet, and its clouds are still of where the camera last saw them
+  uint64_t m_skyBytes{512ULL << 20};  // of its images, that come or go in a frame
+  bool     m_skyHurries{true};        // somebody waits for them
   // Set when a Time of Day value arrives. It decides a precedence question the ini restore would otherwise settle
   // wrongly: see the post-restore hook beside the tod* declarations.
   bool m_todDrivesSun{false};

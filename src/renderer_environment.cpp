@@ -601,7 +601,8 @@ void GltfRenderer::applyPendingEnvironmentRefresh()
 
   if(isBakedEnvironment(m_resources.settings.envSystem))
   {
-    refreshBakedEnvironment();
+    if(m_skyAway.here())  // or once it is
+      refreshBakedEnvironment();
     return;
   }
 
@@ -1140,7 +1141,8 @@ bool GltfRenderer::updateCloudView(VkCommandBuffer cmd)
       m_skyClouds.recordShadow(cmd);
     // a camera in motion restarts its frame by moving: only a still's sky changing restarts it, or
     // clouds that drift, which change it every frame
-    changed = (m_skyClouds.follow(cmd, eye) && settled) || drifting;
+    changed = (m_skyClouds.follow(cmd, eye, !m_skyBack) && settled) || drifting;
+    m_skyBack = m_skyBack && m_skyClouds.followed().baking;
   }
   if(!viewDue)
     return changed;

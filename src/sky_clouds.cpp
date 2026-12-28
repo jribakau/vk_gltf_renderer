@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 #include <nvutils/logger.hpp>
 #include <nvutils/timers.hpp>
@@ -290,6 +291,7 @@ void SkyClouds::init(Resources& res, const Shaders& shaders, VkDescriptorSetLayo
 
   createImages(res);
   createPipelines(shaders, brunetonSetLayout);
+  writeDescriptors();
   generateNoise(res);
   m_initialized = true;
 }
@@ -302,10 +304,9 @@ void SkyClouds::deinit(Resources& res)
   vkDestroyImageView(m_device, m_detailStorageView, nullptr);
   vkDestroyImageView(m_device, m_weatherStorageView, nullptr);
   vkDestroyImageView(m_device, m_cloudStorageView, nullptr);
-  for(nvvk::Image* image : {&m_shapeNoise, &m_detailNoise, &m_weatherNoise, &m_turbulenceNoise, &m_cloudImage, &m_previewImage,
-                            &m_rawImage, &m_viewImage, &m_followImages[0], &m_followImages[1], &m_rawDepth, &m_depthImages[0],
-                            &m_depthImages[1], &m_depthImages[2], &m_shadowImage, &m_shaftsImage})
-    destroyImage(res, *image);
+  for(nvvk::Image* image : images())
+    if(image->image != VK_NULL_HANDLE)  // (not away)
+      destroyImage(res, *image);
   res.allocator.destroyBuffer(m_paramsBuf);
   res.allocator.destroyBuffer(m_airBuf);
   for(VkPipeline pipeline :
@@ -377,13 +378,6 @@ void SkyClouds::createPipelines(const Shaders& shaders, VkDescriptorSetLayout br
     m_detailPipeline     = createComputePipeline(m_device, m_noiseLayout, shaders.noise, "detailMain");
     m_weatherPipeline    = createComputePipeline(m_device, m_noiseLayout, shaders.noise, "weatherMain");
     m_turbulencePipeline = createComputePipeline(m_device, m_noiseLayout, shaders.noise, "turbulenceMain");
-
-    nvvk::WriteSetContainer writes;
-    writes.append(m_noisePack.makeWrite(B::eCloudNoiseShape), m_shapeStorageView, VK_IMAGE_LAYOUT_GENERAL);
-    writes.append(m_noisePack.makeWrite(B::eCloudNoiseDetail), m_detailStorageView, VK_IMAGE_LAYOUT_GENERAL);
-    writes.append(m_noisePack.makeWrite(B::eCloudNoiseWeather), m_weatherStorageView, VK_IMAGE_LAYOUT_GENERAL);
-    writes.append(m_noisePack.makeWrite(B::eCloudNoiseTurbulence), m_turbulenceNoise);
-    vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
   }
 
   // Bake: the image out, the noise and the parameters in; set 1 is SkyBruneton's. Five sets of the
@@ -419,7 +413,37 @@ void SkyClouds::createPipelines(const Shaders& shaders, VkDescriptorSetLayout br
     m_depthPipeline    = createComputePipeline(m_device, m_bakeLayout, shaders.bake, "depthMain");
     m_shadowPipeline   = createComputePipeline(m_device, m_bakeLayout, shaders.bake, "shadowMain");
     m_shaftsPipeline   = createComputePipeline(m_device, m_bakeLayout, shaders.bake, "shaftsMain");
+  }
 
+  // Runtime: the images, for the environment bake and the path tracer.
+  {
+    nvvk::DescriptorBindings bindings;
+    bindings.addBinding(CLOUD_IMAGE_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_PREVIEW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_VIEW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_FOLLOW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_DEPTH_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_SHADOW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
+    bindings.addBinding(CLOUD_SHAFTS_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
+    NVVK_CHECK(m_runtimePack.init(bindings, m_device, 2));  // (the second: setStandIn)
+    NVVK_DBG_NAME(m_runtimePack.getLayout());
+  }
+}
+
+// All the sets name the images, which are others once they have been away
+void SkyClouds::writeDescriptors()
+{
+  {
+    using B = shaderio::SkyCloudsNoiseBindings;
+    nvvk::WriteSetContainer writes;
+    writes.append(m_noisePack.makeWrite(B::eCloudNoiseShape), m_shapeStorageView, VK_IMAGE_LAYOUT_GENERAL);
+    writes.append(m_noisePack.makeWrite(B::eCloudNoiseDetail), m_detailStorageView, VK_IMAGE_LAYOUT_GENERAL);
+    writes.append(m_noisePack.makeWrite(B::eCloudNoiseWeather), m_weatherStorageView, VK_IMAGE_LAYOUT_GENERAL);
+    writes.append(m_noisePack.makeWrite(B::eCloudNoiseTurbulence), m_turbulenceNoise);
+    vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+  }
+  {
+    using B = shaderio::SkyCloudsBakeBindings;
     nvvk::WriteSetContainer writes;
     writes.append(m_bakePack.makeWrite(B::eCloudBakeOut, 0), m_rawImage);
     writes.append(m_bakePack.makeWrite(B::eCloudBakeOut, 1), m_previewImage);
@@ -449,20 +473,7 @@ void SkyClouds::createPipelines(const Shaders& shaders, VkDescriptorSetLayout br
     }
     vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
   }
-
-  // Runtime: the images, for the environment bake and the path tracer.
   {
-    nvvk::DescriptorBindings bindings;
-    bindings.addBinding(CLOUD_IMAGE_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_PREVIEW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_VIEW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_FOLLOW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_DEPTH_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_SHADOW_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
-    bindings.addBinding(CLOUD_SHAFTS_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL);
-    NVVK_CHECK(m_runtimePack.init(bindings, m_device, 1));
-    NVVK_DBG_NAME(m_runtimePack.getLayout());
-
     nvvk::WriteSetContainer writes;
     writes.append(m_runtimePack.makeWrite(CLOUD_IMAGE_BINDING), m_cloudImage);
     writes.append(m_runtimePack.makeWrite(CLOUD_PREVIEW_BINDING), m_previewImage);
@@ -477,15 +488,53 @@ void SkyClouds::createPipelines(const Shaders& shaders, VkDescriptorSetLayout br
   }
 }
 
+std::vector<nvvk::Image*> SkyClouds::images()
+{
+  return {&m_shapeNoise, &m_detailNoise, &m_weatherNoise, &m_turbulenceNoise, &m_cloudImage, &m_previewImage, &m_rawImage, &m_viewImage, &m_followImages[0],
+          &m_followImages[1], &m_rawDepth, &m_depthImages[0], &m_depthImages[1], &m_depthImages[2], &m_shadowImage, &m_shaftsImage};
+}
+
+void SkyClouds::letGo(Resources& res)
+{
+  for(VkImageView* view : {&m_shapeStorageView, &m_detailStorageView, &m_weatherStorageView, &m_cloudStorageView})
+    res.app->submitResourceFree([device = m_device, old = std::exchange(*view, VK_NULL_HANDLE)] { vkDestroyImageView(device, old, nullptr); });
+  for(nvvk::Image* image : images())
+  {
+    res.appMemoryTracker.untrack(kMemoryCategory, image->allocation);
+    res.app->submitResourceFree([&res, old = std::exchange(*image, {})]() mutable {
+      res.samplerPool.releaseSampler(old.descriptor.sampler);
+      res.allocator.destroyImage(old);
+    });
+  }
+}
+
+void SkyClouds::makeAgain(VkCommandBuffer cmd, Resources& res)
+{
+  createImages(res);
+  writeDescriptors();
+  for(const nvvk::Image* image : images())
+    nvvk::cmdImageMemoryBarrier(cmd, {image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL});
+}
+
+void SkyClouds::setStandIn(const nvvk::Image& flat)
+{
+  nvvk::WriteSetContainer writes;
+  for(const uint32_t binding : {CLOUD_IMAGE_BINDING, CLOUD_PREVIEW_BINDING, CLOUD_VIEW_BINDING, CLOUD_SHADOW_BINDING, CLOUD_SHAFTS_BINDING})
+    writes.append(m_runtimePack.makeWrite(binding, 1), flat);
+  for(uint32_t i = 0; i < 2; ++i)
+    writes.append(m_runtimePack.makeWrite(CLOUD_FOLLOW_BINDING, 1, i), flat);
+  for(uint32_t i = 0; i < 3; ++i)
+    writes.append(m_runtimePack.makeWrite(CLOUD_DEPTH_BINDING, 1, i), flat);
+  vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
 void SkyClouds::generateNoise(Resources& res)
 {
   nvutils::ScopedTimer st("SkyClouds::generateNoise");
   VkCommandBuffer      cmd = VK_NULL_HANDLE;
   NVVK_CHECK(nvvk::beginSingleTimeCommands(cmd, m_device, m_transientCmdPool));
 
-  for(nvvk::Image* image : {&m_shapeNoise, &m_detailNoise, &m_weatherNoise, &m_turbulenceNoise, &m_cloudImage, &m_previewImage,
-                            &m_rawImage, &m_viewImage, &m_followImages[0], &m_followImages[1], &m_rawDepth, &m_depthImages[0],
-                            &m_depthImages[1], &m_depthImages[2], &m_shadowImage, &m_shaftsImage})
+  for(const nvvk::Image* image : images())
     nvvk::cmdImageMemoryBarrier(cmd, {image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL});
 
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_noiseLayout, 0, 1, m_noisePack.getSetPtr(), 0, nullptr);
@@ -711,12 +760,12 @@ bool SkyClouds::amongClouds(const SkyCloudAnchor& eye) const
   return m_bakedClouds && shaderio::cloudImageWhole(cloudAnchorHeight(eye, m_bakedSettings.worldRadiusKm), m_bakedBaseKm);
 }
 
-bool SkyClouds::follow(VkCommandBuffer cmd, const SkyCloudAnchor& eye)
+bool SkyClouds::follow(VkCommandBuffer cmd, const SkyCloudAnchor& eye, bool atOnce)
 {
   assert(m_initialized && "init must be called first");
   assert(viewable() && "a follow image repeats a full bake's clouds");
   const SkyCloudFollowStep step =
-      cloudFollowStep(m_follow, eye, kCloudImageSize.height, CLOUD_WORKGROUP_SIZE, amongClouds(eye), m_bakedSettings.worldRadiusKm > 0.0F);
+      cloudFollowStep(m_follow, eye, kCloudImageSize.height, CLOUD_WORKGROUP_SIZE, amongClouds(eye), m_bakedSettings.worldRadiusKm > 0.0F, atOnce);
   if(step.bake)
     recordFollow(cmd, step);
   return step.frontChanged;

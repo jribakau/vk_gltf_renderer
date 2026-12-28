@@ -176,8 +176,17 @@ public:
   VkDescriptorSetLayout getDescriptorSetLayout() const { return m_runtimePack.getLayout(); }
   VkDescriptorSet       getDescriptorSet() const { return m_runtimePack.getSet(0); }
 
+  // While they are away (sky_away.hpp): the finished LUTs, to be kept meanwhile; all of them let go of, once no frame reads them; and
+  // made again as they were, their contents still to be copied back. Another set stands in for theirs, of two images of a texel
+  std::vector<nvvk::Image*> images() { return {&m_transmittance, &m_irradiance, &m_scattering, &m_singleMie}; }
+  void                      letGo(Resources& res);
+  void                      makeAgain(VkCommandBuffer cmd, Resources& res);
+  void                      setStandIns(const nvvk::Image& flat, const nvvk::Image& deep);
+  VkDescriptorSet           getStandInSet() const { return m_runtimePack.getSet(1); }
+
 private:
   void createLuts(Resources& res);
+  std::array<nvvk::Image*, 9> allImages();
   void createPipelines(Resources& res, const Shaders& shaders);
   void destroyResources(Resources& res);
   void destroyScratch(Resources& res);

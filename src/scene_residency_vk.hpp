@@ -340,6 +340,7 @@ public:
   // textureGraceMB: the decoded images nothing samples that stay for the next replace or edit
   void setTextureGrace(VkDeviceSize bytes) { m_residency.setTextureGrace(bytes); }
   void setStandIns(bool on) { m_residency.setStandIns(on); }
+  void setPace(const Residency::Pace& pace) { m_residency.setPace(pace); }
   // blasRefitsBeforeRebuild: a BLAS refitted this many times is built again (0: never)
   void setRefitsBeforeRebuild(uint32_t refits) { m_residency.setRefitsBeforeRebuild(refits); }
   // blasCompactStatic: static BLASes built from now on are compacted

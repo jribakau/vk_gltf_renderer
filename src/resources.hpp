@@ -548,6 +548,7 @@ struct Resources
   // This frame's SceneFrameInfo names a shadow-casting light, so the rasterizer draws its shadow
   // map. Written with the frame info (GltfRenderer::fillShadow).
   bool shadowPassActive{false};
+  bool skyAway{false};  // nobody can see the sky, and its images aren't on the graphics card (sky_away.hpp)
   nvshaders::Tonemapper                       tonemapper{};                       // Tonemapper
   shaderio::TonemapperData                    tonemapperData{.autoExposure = 1};  // Tonemapper data
   // The tone mapper's data for the image the path tracer writes, pre-exposed (Settings::ptOutputScale):

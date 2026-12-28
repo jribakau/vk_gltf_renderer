@@ -398,6 +398,9 @@ struct MaterialRecord
   bool favoured = false;
   // marked Keep full: short of GPU memory its images come down only when nothing else can
   bool keepFull = false;
+  // It is seen to glow and lights nothing: the glass of a lamp whose light is one of the scene's lights. (As one of the emitters, a
+  // lamp in a hand has their table made again in every frame.)
+  bool lightsNothing = false;
   // water lying on it (rain's beads and tracks, figure/physics/rain/rain.hpp), in the UVs of the meshes
   // drawn with it; null: dry. Not part of the payload: a pose moves it, which no material edit should cost
   std::shared_ptr<const fv::mat::WaterLayer> water;
@@ -544,6 +547,9 @@ struct Entity
   std::vector<EntityId>       children;
   Transform                   local;
   bool                        visible = true;  // its own; shown() cascades the parents'
+  // It and what is under it are not there for now: this store keeps them, and the GPU holds nothing of theirs that nothing
+  // else draws (setAway). A part of a level that nobody is near. Cascades as `visible` does, and nothing away is shown
+  bool away = false;
   // The camera looks through it and what is under it (offCamera() cascades the parents'): gone from
   // the camera's own rays and the picks, there for every other ray, so it still shades, bounces light
   // and shows in mirrors (shaderio.h INSTANCE_MASK_CAMERA). A wall between the camera and a room.
@@ -742,6 +748,9 @@ public:
   bool setParent(EntityId id, EntityId parent, int index = -1, bool keepWorld = false);
   void setLocal(EntityId id, const Transform& local);
   void setVisible(EntityId id, bool visible);
+  // The entity and what is under it leave the GPU, or come back to it (Entity::away): what they draw goes with its meshes and
+  // textures, as far as nothing else has them. It comes back a part a sync (Residency::setPace), drawn as soon as it is there
+  void setAway(EntityId id, bool away);
   // The camera looks through the entity and what is under it (Entity::offCamera)
   void setOffCamera(EntityId id, bool offCamera);
   // The entity and what is under it shadow no light (Entity::shadowless)
@@ -787,6 +796,7 @@ public:
   // world matrix and cascaded visibility, brought up to date first
   glm::mat4 world(EntityId id);
   bool      shown(EntityId id);
+  bool      away(EntityId id);  // its own or a parent's
   bool      offCamera(EntityId id);  // its own or a parent's
   LightLink lightLink(EntityId id);  // its own, the nearest parent's, or the scene's
   // The joint matrices of the skin an entity's mesh instance draws with, from the world matrices:
@@ -823,7 +833,7 @@ public:
     glm::mat4 worldOf(uint32_t c) const { return copies ? copyWorld(world, translate, (*copies)[c]) : world; }
     bool      shownOf(uint32_t c) const { return shown && !(hidden && c < hidden->size() && (*hidden)[c]); }
   };
-  // None for an entity that is gone or has no mesh instance
+  // None for an entity that is gone, away or has no mesh instance
   std::optional<Placement> placementOf(EntityId id);
   // What an entity draws: its runs in their order, each as drawItems() has its first copy, and where
   // they stand. No runs for one that draws nothing.
@@ -898,6 +908,7 @@ private:
   void updateWorld();
   void markTransformDirty(EntityId id);
   void markVisibilityDirty(EntityId id);
+  void markDrawsDirty(EntityId id);
   void unlink(EntityId id);
   // destroyEntity's work on an entity already off its siblings' list
   void destroyUnlinked(EntityId id);
@@ -936,6 +947,7 @@ private:
   {
     glm::mat4 world = glm::mat4(1.f);
     bool      shown = true;
+    bool      away  = false;
     bool      offCamera = false;
     LightLink link;
     bool      dirty = true;
